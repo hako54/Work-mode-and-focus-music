@@ -1,0 +1,89 @@
+"""Tablo sahneleri (ör. karlı Noel köyü resmi): kamera sabit, kar yağar, ışıklar pırıldar.
+
+Resimler /tablo <link> ile ya da Telegram'dan 'tablo' açıklamalı fotoğrafla eklenir ve
+DATA_DIR/assets/paintings altında saklanır. Döngüler önbelleğe alınır (her resim + boyut için bir kez).
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import random
+from pathlib import Path
+
+import requests
+from PIL import Image
+
+from . import fireplace, fx
+from .config import CONFIG
+
+log = logging.getLogger(__name__)
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+UA = {"User-Agent": "EvermoreRomanceBot/1.0"}
+
+
+def paint_dir() -> Path:
+    d = CONFIG.data_dir / "assets" / "paintings"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def paintings() -> list[Path]:
+    return sorted(p for p in paint_dir().iterdir() if p.suffix.lower() in IMAGE_EXT)
+
+
+def _save_image(src: Path, hint: str = "tablo") -> Path:
+    with Image.open(src) as im:
+        im = im.convert("RGB")
+        if im.width < 800 or im.height < 400:
+            raise ValueError(f"Resim çok küçük ({im.width}x{im.height}); en az 1280x720 önerilir")
+        digest = hashlib.sha1(im.tobytes()[:2_000_000]).hexdigest()[:10]
+        out = paint_dir() / f"{hint}_{digest}.png"
+        im.save(out)
+    return out
+
+
+def add_from_url(url: str, hint: str = "tablo") -> Path:
+    tmp = paint_dir() / "_download.tmp"
+    try:
+        with requests.get(url.strip(), headers=UA, stream=True, timeout=120) as r:
+            r.raise_for_status()
+            if "image" not in r.headers.get("Content-Type", "image"):
+                raise ValueError("Bu link bir resim değil (sayfa döndü). Resmin doğrudan linkini gönderin.")
+            with tmp.open("wb") as fh:
+                for chunk in r.iter_content(1 << 16):
+                    fh.write(chunk)
+        return _save_image(tmp, hint)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def add_file(path: Path, hint: str = "tablo") -> Path:
+    return _save_image(path, hint)
+
+
+def remove(name: str) -> bool:
+    for p in paintings():
+        if p.name == name or p.stem == name:
+            p.unlink()
+            return True
+    return False
+
+
+def loop_for(image: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
+    """Resmin (önbellekli) kar + pırıltı döngüsü."""
+    w, h = size
+    key = hashlib.sha1(f"{image.name}:{image.stat().st_size}:{w}x{h}:v1".encode()).hexdigest()[:12]
+    out = fireplace.cache_dir() / f"paint_{key}.mp4"
+    if out.exists():
+        out.touch()
+        return out
+    fx.painting_loop(image, out, size)
+    return out
+
+
+def pick(rng: random.Random, avoid: str | None = None) -> Path | None:
+    pool = paintings()
+    if len(pool) > 1 and avoid:
+        pool = [p for p in pool if p.name != avoid] or pool
+    return rng.choice(pool) if pool else None

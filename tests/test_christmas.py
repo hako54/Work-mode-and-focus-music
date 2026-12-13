@@ -1,0 +1,87 @@
+"""Noel tablo sahneleri (kar + pırıltı, kamera sabit) ve /noel uzun videosu."""
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from app import fx, media, paintings, profiles
+from app.db import Database
+from app.pipeline import Pipeline
+from tests.test_pipeline import FakeMusic
+
+
+@pytest.fixture(autouse=True)
+def romantic():
+    profiles.set_active("romantic")
+    yield
+    profiles.set_active(None)
+
+
+def _painting(path: Path) -> Path:
+    a = np.zeros((720, 1280, 3), np.uint8)
+    a[..., 2] = 90                                   # gece mavisi
+    rng = np.random.default_rng(1)
+    for x, y in rng.integers(0, [1280, 720], size=(300, 2)):
+        a[max(0, y - 2):y + 2, max(0, x - 2):x + 2] = (255, 220, 120)   # sıcak ışık noktaları
+    Image.fromarray(a).save(path)
+    return path
+
+
+@pytest.fixture
+def pipe(tmp_path, monkeypatch):
+    db = Database(tmp_path / "x.db")
+    monkeypatch.setattr("app.pipeline.get_provider", lambda: FakeMusic())
+    monkeypatch.setattr(fx, "PAINTING_LOOP_SEC", 6.0)
+    db.set_setting("daily_min_sec", "60")
+    db.set_setting("daily_max_sec", "60")
+    for p in paintings.paintings():
+        p.unlink()
+    yield Pipeline(db)
+    for p in paintings.paintings():
+        p.unlink()
+
+
+def test_painting_loop_is_static_with_twinkles_and_snow(tmp_path):
+    img = _painting(tmp_path / "v.png")
+    pts = fx.light_points(img)
+    assert len(pts) > 50                                          # ışık noktaları bulundu
+    field = fx._Particles("snow", 6.0, size=(fx.PAINT_W, fx.PAINT_H), lights=pts)
+    assert np.array_equal(field.frame(0.0), field.frame(6.0))     # döngü atlamaz
+    assert not np.array_equal(field.frame(0.0), field.frame(1.0))
+    out = fx.painting_loop(img, tmp_path / "loop.mp4", (640, 360), length=2.0)
+    assert abs(media.duration(out) - 2.0) < 0.2
+
+
+def test_paintings_library_and_daily_christmas_scene(pipe, tmp_path):
+    with pytest.raises(ValueError):
+        Image.new("RGB", (100, 100)).save(tmp_path / "tiny.png")
+        paintings.add_file(tmp_path / "tiny.png")
+    img = paintings.add_file(_painting(tmp_path / "village.png"))
+    assert img.exists() and paintings.paintings() == [img]
+    vid = pipe.create_daily(series_key="jazz", theme_key="christmas")
+    d = Path(pipe.db.video(vid)["video_path"]).parent
+    assert (d / "visual.txt").read_text() == "painting"
+    assert pipe._collage(vid) and pipe._collage(vid, "v")
+    assert not list(d.glob("thumb_src_*"))                        # kapak tablodan, stok fotoğraf yok
+    assert pipe.theme_weights().get("christmas", 1) >= (4 if __import__("datetime").date.today().month == 12 else 1)
+
+
+def test_christmas_long_video(pipe, tmp_path, monkeypatch):
+    monkeypatch.setattr(pipe, "CONT_MIN_MIN", 1)
+    monkeypatch.setattr(pipe, "CONT_MAX_MIN", 1)
+    monkeypatch.setattr(pipe, "XMAS_SEG_SEC", (5, 8))
+    with pytest.raises(ValueError, match="tablo"):
+        pipe.create_christmas()
+    paintings.add_file(_painting(tmp_path / "a.png"))
+    b = np.array(Image.open(_painting(tmp_path / "b.png")))
+    Image.fromarray(255 - b).save(tmp_path / "b2.png")
+    paintings.add_file(tmp_path / "b2.png")
+    vid = pipe.create_christmas(new_tracks=2)                     # 2 yeni Noel parçası üretilir
+    v = pipe.db.video(vid)
+    assert v["kind"] == "compilation" and v["status"] == "pending"
+    assert "christmas" in v["title"].lower() and len(v["title"]) <= 100
+    assert "#ChristmasMusic" in v["description"]
+    xmas = pipe.db.query("SELECT id FROM tracks WHERE theme = 'christmas'")
+    assert len(xmas) == 2
+    assert media.duration(Path(v["video_path"])) >= 55

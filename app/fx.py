@@ -23,7 +23,8 @@ IMAGE_LOOP_SEC = 40.0      # yapay zeka görselinden yapılan döngünün süres
 
 # tema -> parçacık türü
 THEME_PARTICLES = {"fireplace": "embers", "candlelight": "embers", "winter": "snow",
-                   "rain": None, "rainy_bar": None, "city_night": "dust"}
+                   "rain": None, "rainy_bar": None, "christmas": "snow",
+                   "city_night": "dust"}
 FLICKER_THEMES = {"fireplace", "candlelight"}
 # parçacık türü -> (renk çarpanları r, g, b)
 TINT = {"embers": (1.0, 0.55, 0.18), "snow": (0.95, 0.97, 1.0), "dust": (1.0, 0.86, 0.62)}
@@ -42,9 +43,12 @@ def _sprite(radius: float) -> np.ndarray:
 class _Particles:
     """Periyodik (L saniyede bir aynı hâle dönen) parçacık alanı."""
 
-    def __init__(self, kind: str, length: float, seed: int = 7):
+    def __init__(self, kind: str, length: float, seed: int = 7, size: tuple[int, int] = (PW, PH),
+                 lights: np.ndarray | None = None):
         rng = np.random.default_rng(seed)
         self.kind, self.L = kind, length
+        self.w, self.h = size
+        PW, PH = size  # noqa: N806 — bu katmanın çözünürlüğü
         if kind == "snow":
             n, travel, sizes, bright = 140, (10.0, 22.0), (0.8, 2.6), (0.35, 0.85)
         elif kind == "embers":
@@ -69,11 +73,34 @@ class _Particles:
         if kind == "dust":    # toz yönü rastgele (yukarı/aşağı), çok yavaş: döngüde en fazla bir tur
             self.dy = rng.choice([-1, 1], n)
             self.cycles = np.ones(n, dtype=int)
+        # pırıltı: resimdeki ışık noktalarında yerinde yanıp sönen küçük yıldızlar (kayma yok)
+        self.lights = lights if lights is not None else np.zeros((0, 2))
+        m = len(self.lights)
+        self.tw_k = rng.integers(2, 9, m)                # döngüde tam sayı kez parlar (periyodik)
+        self.tw_phase = rng.uniform(0, 2 * math.pi, m)
+        self.tw_bright = rng.uniform(0.5, 1.0, m)
+        self.tw_sprites = [_sprite(r) for r in rng.uniform(0.7, 1.4, m)]
+
+    def _stamp(self, img: np.ndarray, s: np.ndarray, x: float, y: float, b: float) -> None:
+        PW, PH = self.w, self.h  # noqa: N806
+        r = s.shape[0] // 2
+        xi, yi = int(round(x)), int(round(y))
+        x1, y1, x2, y2 = xi - r, yi - r, xi + r + 1, yi + r + 1
+        if x2 <= 0 or y2 <= 0 or x1 >= PW or y1 >= PH:
+            return
+        sx1, sy1 = max(0, -x1), max(0, -y1)
+        sx2, sy2 = s.shape[1] - max(0, x2 - PW), s.shape[0] - max(0, y2 - PH)
+        img[max(0, y1):min(PH, y2), max(0, x1):min(PW, x2)] += b * s[sy1:sy2, sx1:sx2]
 
     def frame(self, t: float) -> np.ndarray:
+        PW, PH = self.w, self.h  # noqa: N806
         img = np.zeros((PH, PW), np.float32)
         u = t / self.L
         tau = 2 * math.pi * u
+        for j in range(len(self.lights)):   # pırıltılar: kısa, keskin parlamalar
+            sp = max(0.0, math.sin(self.tw_k[j] * tau + self.tw_phase[j])) ** 6
+            if sp > 0.02:
+                self._stamp(img, self.tw_sprites[j], self.lights[j][0], self.lights[j][1], self.tw_bright[j] * sp)
         for i in range(self.n):
             prog = (u * self.cycles[i] + self.off[i]) % 1.0
             sway = self.sway_a[i] * math.sin(self.sway_k[i] * tau + self.phase[i])
@@ -89,15 +116,7 @@ class _Particles:
                 x = (self.x0[i] + sway) % PW
                 y = (self.y0[i] + self.dy[i] * prog * PH) % PH
                 b *= 0.6 + 0.4 * math.sin(self.flick_k[i] * tau / 2 + self.phase[i]) ** 2
-            s = self.sprites[i]
-            r = s.shape[0] // 2
-            xi, yi = int(round(x)), int(round(y))
-            x1, y1, x2, y2 = xi - r, yi - r, xi + r + 1, yi + r + 1
-            if x2 <= 0 or y2 <= 0 or x1 >= PW or y1 >= PH:
-                continue
-            sx1, sy1 = max(0, -x1), max(0, -y1)
-            sx2, sy2 = s.shape[1] - max(0, x2 - PW), s.shape[0] - max(0, y2 - PH)
-            img[max(0, y1):min(PH, y2), max(0, x1):min(PW, x2)] += b * s[sy1:sy2, sx1:sx2]
+            self._stamp(img, self.sprites[i], x, y, b)
         return (np.clip(img, 0, 1) * 255).astype(np.uint8)
 
 
@@ -159,6 +178,74 @@ def cinematic(src: Path, out: Path, size: tuple[int, int] = (1920, 1080), theme_
         reader.join(timeout=5)
         if rc != 0:
             raise media.MediaError("Sinematik işleme başarısız:\n" + (err[0] if err else b"").decode(
+                errors="replace")[-1500:])
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return out
+
+
+PAINT_W, PAINT_H = 960, 540   # tablo katmanı: pırıltılar keskin kalsın diye daha yüksek çözünürlük
+PAINTING_LOOP_SEC = 30.0
+
+
+def light_points(image: Path, n: int = 320, seed: int = 3) -> np.ndarray:
+    """Tablodaki sıcak ışık noktaları (pencereler, peri ışıkları, fenerler): pırıltı yerleri."""
+    from PIL import Image
+    im = Image.open(image).convert("RGB")
+    W, H = im.size  # noqa: N806
+    scale = max(PAINT_W / W, PAINT_H / H)   # _fit ile aynı: kapla ve ortadan kırp
+    im = im.resize((round(W * scale), round(H * scale)))
+    left, top = (im.width - PAINT_W) // 2, (im.height - PAINT_H) // 2
+    a = np.asarray(im.crop((left, top, left + PAINT_W, top + PAINT_H)), dtype=np.float32) / 255.0
+    lum = a.mean(axis=2)
+    warm = (a[..., 0] >= a[..., 2]) & (a[..., 0] > 0.75)
+    thr = np.quantile(lum, 0.985)
+    ys, xs = np.nonzero((lum >= thr) & warm)
+    if len(xs) == 0:
+        ys, xs = np.nonzero(lum >= thr)
+    if len(xs) == 0:
+        return np.zeros((0, 2))
+    idx = np.random.default_rng(seed).choice(len(xs), size=min(n, len(xs)), replace=False)
+    return np.stack([xs[idx], ys[idx]], axis=1).astype(np.float32)
+
+
+def painting_loop(image: Path, out: Path, size: tuple[int, int] = (1920, 1080), length: float | None = None,
+                  snow: bool = True, seed: int = 7) -> Path:
+    """Tablo gibi duran sahne: kamera sabit, yalnızca kar yağar ve ışıklar pırıldar (dikişsiz döngü)."""
+    w, h = size
+    L = round((length or PAINTING_LOOP_SEC) * media.FPS) / media.FPS
+    lights = light_points(image)
+    field = _Particles("snow", L, seed, size=(PAINT_W, PAINT_H), lights=lights)
+    if not snow:
+        field.n = 0
+    chain = (f"[0:v]fps={media.FPS},{_fit(size)},format=gbrp[base];"
+             f"[1:v]fps={media.FPS},scale={w}:{h}:flags=bicubic,format=gbrp,"
+             "colorchannelmixer=rr=1.0:gg=0.96:bb=0.86[parts];"
+             "[base][parts]blend=all_mode=screen,format=yuv420p[out]")
+    cmd = ["ffmpeg", "-y", "-loop", "1", "-framerate", str(media.FPS), "-t", f"{L:.3f}", "-i", str(image),
+           "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{PAINT_W}x{PAINT_H}", "-r", str(PARTICLE_FPS), "-i", "-",
+           "-filter_complex", chain, "-map", "[out]", "-an", "-t", f"{L:.3f}", "-c:v", "libx264", "-preset",
+           "medium", "-crf", "21", "-maxrate", "3000k", "-bufsize", "6000k", "-g", str(media.FPS * 2),
+           "-pix_fmt", "yuv420p"]
+    tmp = out.with_name(out.stem + ".part.mp4")
+    proc = subprocess.Popen([*cmd, str(tmp)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE)
+    err: list[bytes] = []
+    reader = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    try:
+        try:
+            for k in range(int(round(L * PARTICLE_FPS))):
+                proc.stdin.write(field.frame(k / PARTICLE_FPS).tobytes())
+        except BrokenPipeError:
+            pass
+        finally:
+            proc.stdin.close()
+        rc = proc.wait()
+        reader.join(timeout=5)
+        if rc != 0:
+            raise media.MediaError("Tablo animasyonu başarısız:\n" + (err[0] if err else b"").decode(
                 errors="replace")[-1500:])
         tmp.replace(out)
     finally:

@@ -18,7 +18,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import fireplace, firesound, media, metadata, profiles, youtube
+from . import fireplace, firesound, media, metadata, paintings, profiles, youtube
 from .config import CONFIG
 from .db import Database, parse_iso, utcnow
 from .media import fmt_ts
@@ -53,6 +53,8 @@ HELP_PRODUCTION = {
 /derleme [seri] – en çok dinlenenlerden uzun video (kredisiz)
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
+/noel [n] – Noel tablolarıyla 1-2 saatlik uzun video (n yeni Noel parçası, varsayılan 3)
+/tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
 /yogun [gün] – o kadar gün günde 2 video (önce hazır parçalar) · /yogun kapat
 /kapakornek [tema] [seri] – örnek kapaklar (çift/kadın fotoğraflı, kredisiz)
 /mix [dk] – tamamı yeni parçalardan uzun mix (çok kredi harcar)
@@ -126,7 +128,7 @@ class Bot:
             "demo": self.cmd_generate, "mix": self.cmd_demo, "parcalar": self.cmd_tracks, "temalar": self.cmd_themes,
             "kullanilan": self.cmd_used, "dinle": self.cmd_listen, "seriler": self.cmd_series,
             "video": self.cmd_video_link, "yogun": self.cmd_boost,
-            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "devam": self.cmd_continuation,
+            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "tablo": self.cmd_painting, "noel": self.cmd_christmas, "devam": self.cmd_continuation,
         }
         for name, fn in cmds.items():
             self.app.add_handler(CommandHandler(name, fn, filters=admin))
@@ -409,6 +411,76 @@ class Bot:
             log.exception("Mix üretim hatası")
             await self.notify(f"⚠️ Uzun mix üretilemedi:\n<code>{html.escape(str(e)[:800])}</code>\n"
                               "Üretilen parçalar kütüphanede kaldı; bir sonraki /uret onları kullanır.")
+
+    async def _add_painting_file(self, msg) -> None:
+        f = msg.photo[-1] if msg.photo else msg.document
+        tmp = fireplace.cache_dir() / f"painting_{f.file_unique_id}.img"
+        try:
+            await (await f.get_file()).download_to_drive(tmp)
+            img = await asyncio.to_thread(paintings.add_file, tmp)
+            await self._painting_preview(msg, img)
+        except Exception as e:  # noqa: BLE001
+            await msg.reply_text(f"⚠️ Tablo eklenemedi: {str(e)[:300]}")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    async def _painting_preview(self, msg, img) -> None:
+        await msg.reply_text("🎨 Tablo eklendi; kar + pırıltı animasyonu hazırlanıyor (~1-2 dk)…")
+        loop = await self.run_heavy("tablo animasyonu", lambda progress: paintings.loop_for(img, (1920, 1080)))
+        prev = await asyncio.to_thread(media.make_video_preview, loop, loop.with_name("preview_" + loop.name), 0.0,
+                                       15.0, 540)
+        with open(prev, "rb") as fh:
+            await msg.reply_video(fh, caption=f"✅ {img.name} · toplam {len(paintings.paintings())} tablo\n"
+                                              "Noel temalı videolarda ve /noel uzun videosunda kullanılacak.",
+                                  read_timeout=120, write_timeout=120)
+
+    async def cmd_painting(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """/tablo <resim linki> ekle · /tablo liste · /tablo sil <ad>"""
+        args = ctx.args or []
+        if args and args[0].lower() in ("sil", "kaldir", "kaldır") and len(args) > 1:
+            ok = paintings.remove(args[1])
+            await update.message.reply_text("🗑 Silindi." if ok else "Bu adda tablo yok (/tablo liste).")
+            return
+        if not args or args[0].lower() in ("liste", "list"):
+            items = paintings.paintings()
+            lines = "\n".join(f"• {p.name}" for p in items) or "—"
+            await update.message.reply_text(
+                f"🎨 Tablolar ({len(items)}):\n{lines}\n\nEklemek: /tablo <resim linki> ya da bota 'tablo' "
+                "açıklamalı fotoğraf gönderin. Silmek: /tablo sil <ad>")
+            return
+        await update.message.reply_text("⬇️ Resim indiriliyor…")
+        try:
+            imgs = [await asyncio.to_thread(paintings.add_from_url, a) for a in args if a.startswith("http")]
+        except Exception as e:  # noqa: BLE001
+            await update.message.reply_text(f"⚠️ Resim alınamadı: {str(e)[:300]}")
+            return
+        for img in imgs:
+            await self._painting_preview(update.message, img)
+
+    async def cmd_christmas(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """/noel [yeni parça sayısı]: Noel tablolarıyla 1-2 saatlik uzun video (varsayılan 3 yeni Noel parçası)."""
+        n = int(ctx.args[0]) if ctx.args and ctx.args[0].isdigit() else 3
+        n = min(n, 8)
+        note = ""
+        if n and CONFIG.elevenlabs_api_key and not CONFIG.dry_run:
+            try:
+                left, _ = await asyncio.to_thread(elevenlabs_credits)
+                if left < int(self.db.get_setting("credit_reserve") or 0) + 6000 * n:
+                    note, n = f" (ElevenLabs kredisi az: {left:,}; yeni parça üretilmeden kütüphaneden)", 0
+            except Exception:  # noqa: BLE001
+                pass
+        await update.message.reply_text(
+            f"🎄 Noel uzun videosu hazırlanıyor: {n} yeni Noel parçası + kütüphanedeki kış/şömine/kafe parçaları, "
+            f"tablolar 10-15 dk'da bir değişir{note}. 20-60 dk sürebilir.")
+
+        async def run() -> None:
+            try:
+                vid = await self.run_heavy("Noel videosu", lambda progress: self.pipe.create_christmas(progress, n))
+                await self.send_card(vid)
+            except Exception as e:  # noqa: BLE001
+                log.exception("Noel videosu hatası")
+                await self.notify(f"⚠️ Noel videosu üretilemedi:\n<code>{html.escape(str(e)[:800])}</code>")
+        asyncio.create_task(run())
 
     async def cmd_similar(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """/benzer <YouTube linki | #numara | başlıktan kelime>: beğenilen videonun benzeri (yeni parça)."""
@@ -695,7 +767,7 @@ class Bot:
     async def cmd_generate(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         key, theme, visual, ser = None, None, None, None
         modes = {"sahne": "scene", "scene": "scene", "tek": "scene", "kolaj": "collage", "collage": "collage",
-                 "kendi": "own", "ai": "ai", "yz": "ai",
+                 "kendi": "own", "tablo": "painting", "ai": "ai", "yz": "ai",
                  "yapay": "ai", "insan": "people", "insanlı": "people", "insanli": "people", "cift": "people",
                  "çift": "people"}
         ignored = []
@@ -718,7 +790,8 @@ class Bot:
         picked = " · ".join(x for x in (f"{ser.emoji} {ser.label}" if ser else "",
                                         f"{theme.emoji} {theme.label}" if theme else "",
                                         {"scene": "tek sahne", "collage": "kolaj", "fireplace": "şömine videon",
-                                         "own": "kendi videon", "ai": "yapay zeka sahnesi", "people": "insanlı sahne"}
+                                         "own": "kendi videon", "ai": "yapay zeka sahnesi", "people": "insanlı sahne",
+                                         "painting": "tablo sahnesi"}
                                         .get(visual, "")) if x)
         await update.message.reply_text(
             "🎬 Yeni parça üretimi başladı" + (f" ({picked})" if picked else "") +
@@ -920,6 +993,11 @@ class Bot:
 
     async def on_media(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         msg = update.message
+        cap = (msg.caption or "").lower()
+        if (msg.photo or (msg.document and (msg.document.mime_type or "").startswith("image/"))) and \
+                any(w in cap for w in ("tablo", "noel", "resim")):
+            await self._add_painting_file(msg)
+            return
         if msg.photo:
             f, name = msg.photo[-1], "photo.jpg"
         else:

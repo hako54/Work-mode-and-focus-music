@@ -97,6 +97,12 @@ THEMES: tuple[Theme, ...] = (
           "a dimly lit jazz bar on a rainy night, a couple slowly dancing, rain on the windows and warm amber lights",
           ("jazz bar night rain window", "couple slow dancing bar", "dim cocktail bar night"),
           ("couple dancing bar", "jazz bar rain window", "couple slow dance"), "💃"),
+    Theme("christmas", "Noel köyü",
+          "a cozy Christmas Eve in a snowy village, gentle sleigh bells, soft celesta and warm piano, "
+          "a peaceful festive glow",
+          "a snowy Christmas village at night with glowing windows, fairy lights, wreaths and softly falling snow",
+          ("christmas village snow night", "christmas lights snowy street", "snowy christmas town night"),
+          ("christmas village snow", "christmas lights snow", "snowy christmas street"), "🎄"),
 )
 
 THEME_BY_KEY = {t.key: t for t in THEMES}
@@ -104,28 +110,29 @@ THEME_BY_KEY = {t.key: t for t in THEMES}
 # Başlıklarda kullanılan İngilizce adlar
 EN_LABEL = {"fireplace": "Fireplace", "picnic": "Autumn Picnic", "cafe": "Café", "city_night": "City Lights", "seaside": "Seaside", "autumn": "Autumn", "forest": "Forest", "rain": "Rainy Day",
             "winter": "Winter", "sunset": "Sunset", "flowers": "Rose Garden", "night_sky": "Starry Night",
-            "lake": "Lakeside", "candlelight": "Candlelight", "rainy_bar": "Rainy Jazz Bar"}
+            "lake": "Lakeside", "candlelight": "Candlelight", "rainy_bar": "Rainy Jazz Bar",
+            "christmas": "Christmas Village"}
 
 # Stillere uygun temalar (seçimde öncelikli; geri kalanlar da arada çıkar).
 STYLE_THEMES: dict[str, tuple[str, ...]] = {
-    "romantic_solo_piano": ("sunset", "seaside", "autumn", "flowers"),
+    "romantic_solo_piano": ("sunset", "seaside", "autumn", "flowers", "christmas"),
     "spa_massage_piano": ("lake", "forest", "candlelight", "flowers"),
     "dreamy_ambient_love": ("night_sky", "lake", "winter"),
     "piano_strings_love": ("sunset", "flowers", "seaside"),
     "moonlight_piano": ("night_sky", "seaside", "lake"),
     "piano_cello_romance": ("autumn", "forest", "candlelight"),
-    "candlelight_jazz_piano": ("rainy_bar", "candlelight", "rain", "night_sky"),
+    "candlelight_jazz_piano": ("rainy_bar", "candlelight", "rain", "night_sky", "christmas"),
     "rainy_romance_piano": ("rainy_bar", "rain", "autumn", "winter"),
     "classical_romance_piano": ("autumn", "flowers", "lake"),
     "wedding_piano": ("flowers", "sunset", "seaside"),
-    "fireside_love_ballad": ("fireplace", "autumn", "winter", "forest", "rain"),
+    "fireside_love_ballad": ("fireplace", "autumn", "winter", "forest", "rain", "christmas"),
     "romantic_sax_lounge": ("rainy_bar", "candlelight", "night_sky", "rain"),
     "acoustic_love_guitar": ("seaside", "sunset", "flowers", "lake", "picnic"),
-    "cozy_jazz_cafe": ("rainy_bar", "cafe", "city_night", "rain", "fireplace"),
+    "cozy_jazz_cafe": ("rainy_bar", "cafe", "city_night", "rain", "fireplace", "christmas"),
     "rainy_jazz_night": ("rainy_bar", "rain", "cafe", "city_night"),
     "bossa_nova_evening": ("seaside", "sunset", "cafe"),
     "deep_sleep_ambient": ("night_sky", "lake", "winter"),
-    "sleep_piano_rain": ("rain", "winter", "night_sky", "fireplace"),
+    "sleep_piano_rain": ("rain", "winter", "night_sky", "fireplace", "christmas"),
     "nature_relax_piano": ("forest", "lake", "seaside"),
     "healing_meditation": ("lake", "forest", "flowers"),
 }
@@ -139,7 +146,9 @@ ALIASES = {"şömine": "fireplace", "somine": "fireplace", "fireplace": "firepla
            "gün": "sunset", "cicek": "flowers", "çiçek": "flowers", "gul": "flowers", "gül": "flowers",
            "gece": "night_sky", "yildiz": "night_sky", "yıldız": "night_sky", "ay": "night_sky", "moon": "night_sky",
            "gol": "lake", "göl": "lake", "mum": "candlelight", "candle": "candlelight",
-           "bar": "rainy_bar", "dans": "rainy_bar", "dance": "rainy_bar", "rainy_bar": "rainy_bar"}
+           "bar": "rainy_bar", "dans": "rainy_bar", "dance": "rainy_bar", "rainy_bar": "rainy_bar",
+           "noel": "christmas", "yilbasi": "christmas", "yılbaşı": "christmas", "christmas": "christmas",
+           "xmas": "christmas"}
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,10 @@ SCENES: dict[str, Scene] = {
     "candlelight": Scene(("candlelight dinner romantic", "candles dinner table night", "romantic candles"),
                          "by Candlelight", "Candlelit Dinner Ambience",
                          "an intimate candlelit dinner table for two with roses and warm soft light"),
+    "christmas": Scene(("christmas village snow night", "christmas lights snowy street", "snowy christmas town"),
+                       "in a Snowy Christmas Village", "Christmas Village Ambience",
+                       "a snowy Christmas village at night with glowing windows, fairy lights, wreaths, lanterns "
+                       "and softly falling snow"),
     "rainy_bar": Scene(("couple slow dancing jazz bar", "jazz bar night rain window", "dim bar warm lights night"),
                        "in a Rainy Jazz Bar", "Rainy Jazz Bar Ambience",
                        "a dimly lit jazz bar on a rainy night, a couple slowly dancing close, rain on the windows "
@@ -234,6 +247,7 @@ PEOPLE_QUERIES: dict[str, tuple[str, ...]] = {
     "night_sky": ("couple under stars", "woman moonlight window", "couple night sky"),
     "lake": ("couple lake dock sunset", "woman lake sunrise", "couple lake romantic"),
     "candlelight": ("couple candlelight dinner", "woman candles romantic", "couple wine candles"),
+    "christmas": ("couple christmas lights snow", "woman christmas tree cozy", "couple christmas market night"),
     "rainy_bar": ("couple slow dancing bar", "couple dancing jazz bar night", "couple slow dance dim light",
                   "couple dancing in the rain night"),
     "picnic": ("couple autumn picnic", "woman picnic autumn forest", "couple picnic blanket"),

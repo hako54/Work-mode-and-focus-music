@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import fireplace, fx, harmony, media, metadata, profiles, stock, visuals
+from . import fireplace, fx, harmony, media, paintings, metadata, profiles, stock, visuals
 from . import series as series_mod
 from .config import CONFIG
 from .db import Database, iso, parse_iso, tags_of, utcnow
@@ -21,6 +21,7 @@ from .themes import EN_LABEL, SCENES, THEME_BY_KEY, Theme, people_queries, pick_
 
 log = logging.getLogger(__name__)
 MIX_XFADE = 6.0          # uzun mixte parçalar arası crossfade (sn)
+PAINTING_THEMES = {"christmas"}   # tablo kütüphanesi varsa bu temada önce tablo sahnesi
 LONG_KINDS = ("compilation", "mix")  # çok parçalı, compilation_tracks kullanan türler
 Progress = Callable[[str], None]
 
@@ -250,6 +251,8 @@ class Pipeline:
         if avgs:
             med = sorted(avgs.values())[len(avgs) // 2] or 1.0
             out = {k: max(0.5, min(3.0, v / med)) for k, v in avgs.items()}
+        if utcnow().month == 12 and self.db.get_setting("seasonal_themes") != "0":
+            out["christmas"] = out.get("christmas", 1.0) * 4.0   # aralık: Noel köyü çok daha sık
         for k in (self.db.get_setting("fav_themes") or "").split(","):
             if k.strip():
                 out[k.strip()] = out.get(k.strip(), 1.0) * 2.0
@@ -386,6 +389,106 @@ class Pipeline:
             raise
         return video_id
 
+    XMAS_STYLES = ("candlelight_jazz_piano", "cozy_jazz_cafe", "fireside_love_ballad", "romantic_solo_piano")
+    XMAS_MIX_THEMES = ("christmas", "winter", "fireplace", "candlelight", "cafe", "night_sky")
+    XMAS_SEG_SEC = (600, 900)   # tablolar 10-15 dk'da bir yumuşak geçişle değişir
+
+    def create_christmas(self, progress: Progress = _noop, new_tracks: int = 0) -> int:
+        """Noel uzun videosu: tablo sahneleri (kar + pırıltı, kamera sabit) + Noel/kış havasında parçalar.
+
+        new_tracks: önce bu kadar yeni Noel parçası üretilir (kredi harcar); kalanı kütüphaneden (kredisiz)."""
+        imgs = paintings.paintings()
+        if not imgs:
+            raise ValueError("Önce tablo ekleyin: /tablo <resim linki> ya da bota 'tablo' açıklamalı fotoğraf gönderin.")
+        rng = random.Random()
+        theme = THEME_BY_KEY["christmas"]
+        for i in range(max(0, new_tracks)):
+            style = STYLE_BY_KEY[self.XMAS_STYLES[i % len(self.XMAS_STYLES)]]
+            ser = series_mod.of_style(style.key)
+            dur = rng.randint(self.db.get_int("daily_min_sec"), self.db.get_int("daily_max_sec"))
+            progress(f"🎵 {i + 1}/{new_tracks}. Noel parçası üretiliyor ({style.label}, ~{dur // 60} dk)")
+            tid = self.db.add_track(style_key=style.key, theme="christmas", series=ser.key, exclusive=1,
+                                    prompt=build_music_prompt(style, rng, theme=theme, purpose=ser.purpose),
+                                    name=metadata.random_track_name(rng))
+            self._make_track_audio(tid, dur)
+        x = float(self.db.get_setting("mix_crossfade_sec") or 6)
+        views = {r["track_id"]: r["views"] or 0 for r in self.db.query(
+            "SELECT track_id, MAX(views) AS views FROM videos WHERE track_id IS NOT NULL GROUP BY track_id")}
+        rows = [r for r in self.db.query("SELECT * FROM tracks WHERE audio_path IS NOT NULL")
+                if Path(r["audio_path"]).exists() and (r["theme"] or "") in self.XMAS_MIX_THEMES
+                and (r["series"] or series_mod.of_style(r["style_key"]).key) in ("romance", "jazz")]
+        rows.sort(key=lambda r: (r["theme"] != "christmas", -views.get(r["id"], 0), -r["id"]))
+        base = rows[:14]
+        if len(base) < 2:
+            raise ValueError("Noel/kış havasında yeterli parça yok; /noel 3 ile önce 3 Noel parçası üretin.")
+        self.housekeeping()
+        loops = [paintings.loop_for(p, (1920, 1080)) for p in imgs]
+        rate = max(lp.stat().st_size / max(1.0, media.duration(lp)) for lp in loops) * 1.1 + self.AUDIO_BYTES_PER_SEC
+        fit = (self.free_bytes() - 2 * self.SAFETY_BYTES) / rate * 0.9
+        hi = int(min(self.CONT_MAX_MIN * 60, fit))
+        if hi < 30 * 60:
+            self.ensure_space(int(30 * 60 * rate + self.SAFETY_BYTES), "Noel videosu", progress)
+        target = rng.randint(min(self.CONT_MIN_MIN * 60, hi), hi)
+        chosen, total = [], 0.0
+        while total < target:
+            for r in base:
+                if total >= target:
+                    break
+                chosen.append(r)
+                total += (r["duration_sec"] or 0) - x
+        lead = series_mod.of_style(base[0]["style_key"]) if not base[0]["series"] else series_mod.get(base[0]["series"])
+        video_id = self.db.add_video(kind="compilation", style_key=base[0]["style_key"], status="building",
+                                     series=lead.key, source="manual")
+        d = self._dir(f"video_{video_id}")
+        try:
+            progress(f"🎚 {len(base)} parça birleştiriliyor: ~{media.fmt_long(total)}")
+            paths = [Path(r["audio_path"]) for r in chosen]
+            starts = media.crossfade_concat(paths, d / "mix.mp3", xfade=self._fades(paths, x))
+            with self.db.tx() as c:
+                for pos, (r, s0) in enumerate(zip(chosen, starts)):
+                    c.execute("INSERT INTO compilation_tracks(video_id, track_id, position, start_sec) "
+                              "VALUES (?, ?, ?, ?)", (video_id, r["id"], pos, s0))
+            progress(f"🎄 {len(imgs)} tablo sahnesi sırayla (10-15 dk'da bir) hazırlanıyor")
+            work = d / "rotation"
+            try:
+                order = [fireplace.Background("video", lp) for lp in rng.sample(loops, len(loops))]
+                playlist = fireplace.rotation_playlist(order, media.duration(d / "mix.mp3"), self.XMAS_SEG_SEC,
+                                                       rng, work)
+                out = media.mux_concat(playlist, d / "mix.mp3", d / "video.mp4")
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            fireplace.cover(imgs[0], (1920, 1080)).save(d / "image.png")   # kapak: tablonun kendisi
+            progress("✍️ Başlık ve açıklama yazılıyor")
+            tracklist, total = self._compilation_tracklist(video_id)
+            focus = self.long_focus(lead.key)
+            meta = metadata.generate("compilation", STYLE_BY_KEY[base[0]["style_key"]], total, SCENES["christmas"].text,
+                                     self.recent_titles(), series_key=lead.key, focus=focus,
+                                     theme_key="christmas", theme_label="Christmas Village",
+                                     extra="Cozy Christmas music video: a painted snowy Christmas village at night, "
+                                           "snow gently falling and fairy lights twinkling. Mention Christmas in the title.")
+            title = meta.title
+            if "christmas" not in title.lower():
+                hook = "Cozy Christmas"
+                title = metadata.shorten(f"{hook} {theme.emoji} {media.fmt_long(total)} {lead.genre} | "
+                                         f"Snowy Christmas Village Ambience", 100)
+            tags = list(dict.fromkeys([*meta.tags, "christmas music", "christmas jazz", "cozy christmas",
+                                       "christmas ambience", "snowy village"]))
+            hashtags = "#ChristmasMusic #CozyChristmas #ChristmasJazz " + ((metadata.FOCUS_HASHTAGS + " ") if focus
+                                                                         else "") + lead.hashtags
+            desc = metadata.full_description(meta.description, tracklist, hashtags=hashtags)
+            self.db.update_video(video_id, title=title, description=desc, tags=tags,
+                                 thumbnail_text=meta.thumbnail_text or "COZY CHRISTMAS")
+            preview = media.make_preview(d / "mix.mp3", d / "preview.mp3", max_seconds=600)
+            thumb = self._thumb_candidates(video_id, d / "image.png", meta.thumbnail_text or "COZY CHRISTMAS",
+                                           media.fmt_long(total).upper(), ())
+            self.db.update_video(video_id, video_path=str(out), preview_path=str(preview), thumb_path=str(thumb),
+                                 status="pending")
+        except Exception as e:
+            self.db.update_video(video_id, status="failed", error=str(e)[:1000])
+            self.housekeeping()
+            raise
+        return video_id
+
     def _continuation_visuals(self, video_id: int, theme: Theme, ser, rng: random.Random) -> Path:
         """12 farklı çekim (insanlı olanlar hep aynı kişiler), 25'er sn: ~5 dk'lık döngü; bit hızı 2 Mbps."""
         d = self._dir(f"video_{video_id}")
@@ -470,10 +573,13 @@ class Pipeline:
                 (d / f).unlink(missing_ok=True)
             return False
 
-        if theme and mode in ("scene", "own", "ai", "people"):
+        if theme and mode in ("scene", "own", "ai", "people", "painting"):
             plan = self._scene_plan(theme, mode)
             for kind in plan:
-                if kind == "own":
+                if kind == "painting":
+                    ok = attempt(f"🎨 {theme.emoji} Tablo sahnesi hazırlanıyor (kar + pırıltı)",
+                                 lambda: self._build_painting(video_id, rng))
+                elif kind == "own":
                     ok = attempt(f"🎥 {theme.emoji} Kendi videon sinematik işleniyor",
                                  lambda: self._build_own(video_id, theme, rng))
                 elif kind == "ai":
@@ -496,13 +602,27 @@ class Pipeline:
                        lambda: self._build_collage(video_id, theme, rng)):
                 self.db.set_setting("last_daily_visual", "collage")
                 return theme.scene
-        if mode in ("collage", "scene", "fireplace", "own", "ai", "people") and self.fireplace_on():
+        if mode in ("collage", "scene", "fireplace", "own", "ai", "people", "painting") and self.fireplace_on():
             progress("🔥 Şömine arka planı seçiliyor")
             self._daily_fireplace(video_id, rng)
             return theme.scene if theme else self.FIRE_SCENE
         progress("🖼 Görsel hazırlanıyor")
         scene = self._make_track_image(self.db.video(video_id)["track_id"], style, rng)
         return theme.scene if theme else scene
+
+    def _build_painting(self, video_id: int, rng: random.Random) -> bool:
+        """Tablo gibi sahne: kamera sabit, kar yağar, ışıklar pırıldar (kendi tablo kütüphanen)."""
+        img = paintings.pick(rng, avoid=self.db.get_setting("last_painting"))
+        if img is None:
+            return False
+        d = self._dir(f"video_{video_id}")
+        shutil.copyfile(paintings.loop_for(img, (1920, 1080)), d / "collage.mp4")
+        if self.db.get_setting("make_shorts") == "1":
+            shutil.copyfile(paintings.loop_for(img, (1080, 1920)), d / "collage_v.mp4")
+        self._set_still(video_id, img, "photo")
+        (d / "visual.txt").write_text("painting")
+        self.db.set_setting("last_painting", img.name)
+        return True
 
     def _own_min_rating(self, theme: Theme | None) -> int:
         """Şömine temasında puanı düşürülmemiş (3+) tüm kendi videoların; diğer temalarda own_video_min_rating."""
@@ -527,7 +647,11 @@ class Pipeline:
             return ["ai", people]
         if mode == "people":
             return ["people", "stock"]
+        if mode == "painting":
+            return ["painting", people]
         plan: list[str] = []
+        if theme.key in PAINTING_THEMES and paintings.paintings():
+            plan.append("painting")
         own_themes = {x.strip() for x in (self.db.get_setting("own_video_themes") or "").split(",") if x.strip()}
         if (theme.key in own_themes or theme.key == "fireplace") and self._own_videos(theme):
             plan.append("own")
@@ -771,9 +895,10 @@ class Pipeline:
         if not bg and not collage:  # şömine döngüleri önbellekte, kolaj klasörde kalır
             loop.unlink(missing_ok=True)
         ser_key = (t["series"] or v["series"]) if "series" in t.keys() else None
+        painted = (d / "visual.txt").exists() and (d / "visual.txt").read_text().strip() == "painting"
         thumb = self._thumb_candidates(video_id, Path(t["image_path"]), v["thumbnail_text"] or "FOCUS",
                                        STYLE_BY_KEY[v["style_key"]].label, people_queries(t["theme"], ser_key)
-                                       if profiles.current().key == "romantic" else ())
+                                       if profiles.current().key == "romantic" and not painted else ())
         preview = media.make_preview(audio, d / "preview.mp3")
         self.db.update_video(video_id, video_path=str(out), thumb_path=str(thumb), preview_path=str(preview))
 
