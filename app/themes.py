@@ -101,7 +101,7 @@ THEMES: tuple[Theme, ...] = (
           "a cozy Christmas Eve in a snowy village, gentle sleigh bells, soft celesta and warm piano, "
           "a peaceful festive glow",
           "a snowy Christmas village at night with glowing windows, fairy lights, wreaths and softly falling snow",
-          ("christmas village snow night", "christmas lights snowy street", "snowy christmas town night"),
+          ("hallstatt winter", "alpine village christmas snow", "walking snowy street christmas lights"),
           ("christmas village snow", "christmas lights snow", "snowy christmas street"), "🎄"),
 )
 
@@ -203,7 +203,9 @@ SCENES: dict[str, Scene] = {
     "candlelight": Scene(("candlelight dinner romantic", "candles dinner table night", "romantic candles"),
                          "by Candlelight", "Candlelit Dinner Ambience",
                          "an intimate candlelit dinner table for two with roses and warm soft light"),
-    "christmas": Scene(("christmas village snow night", "christmas lights snowy street", "snowy christmas town"),
+    "christmas": Scene(("hallstatt winter", "alpine village winter street", "walking snowy street christmas lights",
+                        "christmas market old town snow", "snowy village street night lights",
+                        "austria winter village"),
                        "in a Snowy Christmas Village", "Christmas Village Ambience",
                        "a snowy Christmas village at night with glowing windows, fairy lights, wreaths, lanterns "
                        "and softly falling snow"),

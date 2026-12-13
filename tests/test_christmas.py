@@ -101,3 +101,47 @@ def test_bundled_paintings_are_available_and_hideable(tmp_path, monkeypatch):
     assert paintings.remove("christmas_a") and paintings.paintings() == []   # gizlendi, dosya duruyor
     assert (b / "christmas_a.png").exists()
     (paintings.paint_dir() / ".hidden").unlink()
+
+
+def _clip(dest: Path, name: str, color: str) -> "object":
+    import subprocess
+    from app import stock
+    dest.mkdir(parents=True, exist_ok=True)
+    p = dest / f"{name}.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"color=c={color}:size=640x360:rate=30:duration=8",
+                    "-pix_fmt", "yuv420p", str(p)], check=True, capture_output=True)
+    return stock.StockItem(name, "video", p, 1.0)
+
+
+def test_real_alpine_streets_for_christmas(pipe, monkeypatch, tmp_path):
+    from app import stock
+    from app.themes import SCENES
+    asked = []
+
+    def clips(queries, dest, used, rng, n=3):
+        asked.append(queries)
+        return [_clip(dest, f"r{i}", c) for i, c in enumerate(("white", "gray", "blue"))][:n]
+    monkeypatch.setattr(stock, "available", lambda: True)
+    monkeypatch.setattr(stock, "fetch_scene_clips", clips)
+    monkeypatch.setattr(stock, "fetch_scene", lambda *a, **k: None)
+    monkeypatch.setattr(stock, "fetch_photos", lambda *a, **k: [])
+    monkeypatch.setattr(pipe, "SCENE_SHOT_SEC", 4.0)
+    monkeypatch.setattr(pipe, "SCENE_SHOT_XFADE", 1.0)
+    assert any("hallstatt" in q for q in SCENES["christmas"].queries)
+    # günlük: gerçek çekim (stok), tablo değil
+    vid = pipe.create_daily(series_key="jazz", theme_key="christmas")
+    assert (Path(pipe.db.video(vid)["video_path"]).parent / "visual.txt").read_text() == "scene"
+    # uzun /noel: tablo olmadan da gerçek çekimle
+    monkeypatch.setattr(pipe, "CONT_MIN_MIN", 1)
+    monkeypatch.setattr(pipe, "CONT_MAX_MIN", 1)
+    cid = pipe.create_christmas(new_tracks=1)
+    c = pipe.db.video(cid)
+    assert c["status"] == "pending" and "christmas" in c["title"].lower()
+    assert media.duration(Path(c["video_path"])) >= 55 and asked[-1] == SCENES["christmas"].queries
+    # örnekler
+    files = pipe.christmas_samples(tmp_path / "s", n=2)
+    assert len(files) == 2 and all(media.duration(f) > 5 for f in files)
+    # tabloya dönmek mümkün
+    pipe.db.set_setting("xmas_visual", "painting")
+    with pytest.raises(ValueError, match="tablo"):
+        pipe.create_christmas()

@@ -397,8 +397,9 @@ class Pipeline:
         """Noel uzun videosu: tablo sahneleri (kar + pırıltı, kamera sabit) + Noel/kış havasında parçalar.
 
         new_tracks: önce bu kadar yeni Noel parçası üretilir (kredi harcar); kalanı kütüphaneden (kredisiz)."""
+        real = self.db.get_setting("xmas_visual") != "painting" and stock.available()
         imgs = paintings.paintings()
-        if not imgs:
+        if not imgs and not real:
             raise ValueError("Önce tablo ekleyin: /tablo <resim linki> ya da bota 'tablo' açıklamalı fotoğraf gönderin.")
         rng = random.Random()
         theme = THEME_BY_KEY["christmas"]
@@ -422,8 +423,9 @@ class Pipeline:
         if len(base) < 2:
             raise ValueError("Noel/kış havasında yeterli parça yok; /noel 3 ile önce 3 Noel parçası üretin.")
         self.housekeeping()
-        loops = [paintings.loop_for(p, (1920, 1080)) for p in imgs]
-        rate = max(lp.stat().st_size / max(1.0, media.duration(lp)) for lp in loops) * 1.1 + self.AUDIO_BYTES_PER_SEC
+        loops = [] if real else [paintings.loop_for(p, (1920, 1080)) for p in imgs]
+        rate = (2.3e6 / 8 if real else max(lp.stat().st_size / max(1.0, media.duration(lp)) for lp in loops) * 1.1) \
+            + self.AUDIO_BYTES_PER_SEC
         fit = (self.free_bytes() - 2 * self.SAFETY_BYTES) / rate * 0.9
         hi = int(min(self.CONT_MAX_MIN * 60, fit))
         if hi < 30 * 60:
@@ -448,16 +450,27 @@ class Pipeline:
                 for pos, (r, s0) in enumerate(zip(chosen, starts)):
                     c.execute("INSERT INTO compilation_tracks(video_id, track_id, position, start_sec) "
                               "VALUES (?, ?, ?, ?)", (video_id, r["id"], pos, s0))
-            progress(f"🎄 {len(imgs)} tablo sahnesi sırayla (10-15 dk'da bir) hazırlanıyor")
-            work = d / "rotation"
-            try:
-                order = [fireplace.Background("video", lp) for lp in rng.sample(loops, len(loops))]
-                playlist = fireplace.rotation_playlist(order, media.duration(d / "mix.mp3"), self.XMAS_SEG_SEC,
-                                                       rng, work)
-                out = media.mux_concat(playlist, d / "mix.mp3", d / "video.mp4")
-            finally:
-                shutil.rmtree(work, ignore_errors=True)
-            fireplace.cover(imgs[0], (1920, 1080)).save(d / "image.png")   # kapak: tablonun kendisi
+            loop = None
+            if real:
+                progress("🎄 Gerçek çekimler indiriliyor: Hallstatt / Alp köyü karlı sokakları (12 çekim)")
+                loop = self._real_loop(d, SCENES["christmas"].queries, rng, n=12, theme_key="christmas")
+            if loop is not None:
+                out = media.mux(loop, d / "mix.mp3", d / "video.mp4")
+            else:
+                if not loops:
+                    if not imgs:
+                        raise ValueError("Pexels'ten uygun Noel sokağı çekimi bulunamadı ve tablo yok.")
+                    loops = [paintings.loop_for(p, (1920, 1080)) for p in imgs]
+                progress(f"🎄 {len(imgs)} tablo sahnesi sırayla (10-15 dk'da bir) hazırlanıyor")
+                work = d / "rotation"
+                try:
+                    order = [fireplace.Background("video", lp) for lp in rng.sample(loops, len(loops))]
+                    playlist = fireplace.rotation_playlist(order, media.duration(d / "mix.mp3"), self.XMAS_SEG_SEC,
+                                                           rng, work)
+                    out = media.mux_concat(playlist, d / "mix.mp3", d / "video.mp4")
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
+                fireplace.cover(imgs[0], (1920, 1080)).save(d / "image.png")   # kapak: tablonun kendisi
             progress("✍️ Başlık ve açıklama yazılıyor")
             tracklist, total = self._compilation_tracklist(video_id)
             focus = self.long_focus(lead.key)
@@ -488,6 +501,46 @@ class Pipeline:
             self.housekeeping()
             raise
         return video_id
+
+    def _real_loop(self, d: Path, queries: tuple[str, ...], rng: random.Random, n: int = 12,
+                   theme_key: str = "") -> Path | None:
+        """Pexels'ten n farklı gerçek çekim (25'er sn ağır çekim, yumuşak geçiş), ~5 dk'lık döngü; 2 Mbps sınırı."""
+        used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
+        items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=n)
+        raw, loop = d / "real_raw.mp4", d / "collage.mp4"
+        try:
+            if len(items) < 2:
+                return None
+            stock.build_collage(items, raw, (1920, 1080), seg_sec=self.SCENE_SHOT_SEC, xfade=self.SCENE_SHOT_XFADE,
+                                min_items=2)
+            media.run(["ffmpeg", "-y", "-i", str(raw), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+                       *fireplace.LOOP_MAXRATE, "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p", str(loop)])
+            fireplace.still_frame(fireplace.Background("video", loop), d / "image.png")
+            with self.db.tx() as c:
+                for it in items:
+                    c.execute("INSERT OR IGNORE INTO stock_used(provider_id, theme, used_at) VALUES (?, ?, ?)",
+                              (it.provider_id, theme_key, iso(utcnow())))
+            return loop
+        finally:
+            raw.unlink(missing_ok=True)
+            shutil.rmtree(d / "stock", ignore_errors=True)
+
+    def christmas_samples(self, dest: Path, n: int = 3) -> list[Path]:
+        """Telegram için gerçek Noel sokağı örnekleri (her biri ~20 sn, 720p, sessiz)."""
+        dest.mkdir(parents=True, exist_ok=True)
+        items = stock.fetch_scene_clips(SCENES["christmas"].queries, dest / "dl", set(), random.Random(), n=n)
+        out = []
+        try:
+            for k, it in enumerate(items):
+                slow = stock.slow_down(it, dest / f"slow_{k}.mp4", max_out=20)
+                prev = dest / f"xmas_real_{k + 1}.mp4"
+                media.run(["ffmpeg", "-y", "-i", str(slow), "-vf", "scale=-2:720", "-c:v", "libx264", "-preset",
+                           "veryfast", "-crf", "26", "-movflags", "+faststart", str(prev)])
+                slow.unlink(missing_ok=True)
+                out.append(prev)
+        finally:
+            shutil.rmtree(dest / "dl", ignore_errors=True)
+        return out
 
     def _continuation_visuals(self, video_id: int, theme: Theme, ser, rng: random.Random) -> Path:
         """12 farklı çekim (insanlı olanlar hep aynı kişiler), 25'er sn: ~5 dk'lık döngü; bit hızı 2 Mbps."""
@@ -650,6 +703,9 @@ class Pipeline:
         if mode == "painting":
             return ["painting", people]
         plan: list[str] = []
+        if theme.key == "christmas" and self.db.get_setting("xmas_visual") != "painting":
+            # gerçek çekim: Hallstatt / Alp köyü sokakları, göz hizasında yürüyormuş gibi (insan aranmaz)
+            return ["stock", *(["painting"] if paintings.paintings() else [])]
         if theme.key in PAINTING_THEMES and paintings.paintings():
             plan.append("painting")
         own_themes = {x.strip() for x in (self.db.get_setting("own_video_themes") or "").split(",") if x.strip()}

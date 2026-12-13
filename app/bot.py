@@ -18,7 +18,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import fireplace, firesound, media, metadata, paintings, profiles, youtube
+from . import fireplace, firesound, media, metadata, paintings, profiles, stock, youtube
 from .config import CONFIG
 from .db import Database, parse_iso, utcnow
 from .media import fmt_ts
@@ -53,7 +53,8 @@ HELP_PRODUCTION = {
 /derleme [seri] – en çok dinlenenlerden uzun video (kredisiz)
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
-/noel [n] – Noel tablolarıyla 1-2 saatlik uzun video (n yeni Noel parçası, varsayılan 3)
+/noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
+/noel ornek – gerçek Noel sokağı örnek videoları
 /tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
 /yogun [gün] – o kadar gün günde 2 video (önce hazır parçalar) · /yogun kapat
 /kapakornek [tema] [seri] – örnek kapaklar (çift/kadın fotoğraflı, kredisiz)
@@ -179,6 +180,8 @@ class Bot:
         self.schedule_jobs()
         await self._start_web()
         asyncio.create_task(self._announce_paintings())
+        if self.db.get_setting("xmas_real_samples") != "1":
+            asyncio.create_task(self._send_christmas_samples(first_time=True))
         await self.notify(f"🤖 Bot başladı ({profiles.current().key} · {html.escape(profiles.channel_name())}). " + ("(DRY_RUN: YouTube'a yükleme yapılmayacak)" if CONFIG.dry_run else "")
                           + "\n/yardim ile komutları görebilirsiniz.")
 
@@ -443,6 +446,35 @@ class Bot:
         except Exception as e:  # noqa: BLE001
             log.warning("Tablo örnekleri gönderilemedi: %s", e)
 
+    async def _send_christmas_samples(self, first_time: bool = False) -> None:
+        """Gerçek Noel sokağı örnekleri (Pexels): Hallstatt / Alp köyü, karlı, ışıklı sokaklar."""
+        if first_time:
+            await asyncio.sleep(60)
+        if not stock.available():
+            await self.notify("⚠️ Pexels anahtarı olmadan gerçek çekim örneği alınamıyor.")
+            return
+        try:
+            await self.notify("🎄 Gerçekçi Noel sokağı örnekleri hazırlanıyor (Hallstatt / Alp köyleri, karlı "
+                              "sokaklar, yürüyormuş gibi çekimler)…")
+            dest = fireplace.cache_dir() / "xmas_samples"
+            files = await self.run_heavy("Noel örnekleri", lambda progress: self.pipe.christmas_samples(dest))
+            if not files:
+                await self.notify("😕 Pexels'te uygun çekim bulunamadı; tekrar denemek için /noel ornek")
+                return
+            for k, f in enumerate(files, 1):
+                for uid in CONFIG.admin_ids:
+                    with open(f, "rb") as fh:
+                        await self.app.bot.send_video(uid, fh, caption=f"🎬 Gerçek çekim örneği {k}",
+                                                      read_timeout=120, write_timeout=120)
+                f.unlink(missing_ok=True)
+            self.db.set_setting("xmas_real_samples", "1")
+            await self.notify("Noel videoları artık bu tür gerçek çekimlerle hazırlanacak (her videoda farklı 12 çekim). "
+                              "Başka örnekler: /noel ornek · Uzun video: /noel · Tabloya dönmek: "
+                              "/ayar xmas_visual painting")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Noel örnekleri gönderilemedi: %s", e)
+            await self.notify(f"⚠️ Örnekler hazırlanamadı: {html.escape(str(e)[:300])}")
+
     async def _add_painting_file(self, msg) -> None:
         f = msg.photo[-1] if msg.photo else msg.document
         tmp = fireplace.cache_dir() / f"painting_{f.file_unique_id}.img"
@@ -490,6 +522,9 @@ class Bot:
 
     async def cmd_christmas(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """/noel [yeni parça sayısı]: Noel tablolarıyla 1-2 saatlik uzun video (varsayılan 3 yeni Noel parçası)."""
+        if ctx.args and ctx.args[0].lower() in ("ornek", "örnek", "sample"):
+            asyncio.create_task(self._send_christmas_samples())
+            return
         n = int(ctx.args[0]) if ctx.args and ctx.args[0].isdigit() else 3
         n = min(n, 8)
         note = ""
@@ -1564,6 +1599,8 @@ def validate_setting(key: str, value: str) -> str | None:
         from .themes import THEME_BY_KEY as _TB
         bad = [x for x in value.replace(" ", "").split(",") if x and x not in _TB]
         return f"bilinmeyen tema: {', '.join(bad)} (/temalar)" if bad else None
+    if key == "xmas_visual":
+        return None if value in ("real", "painting") else "real ya da painting olmalı"
     if key == "long_focus_series":
         from .series import SERIES_BY_KEY as _SB
         bad = [x for x in value.replace(" ", "").split(",") if x and x not in _SB]
