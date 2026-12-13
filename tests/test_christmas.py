@@ -33,6 +33,7 @@ def pipe(tmp_path, monkeypatch):
     db = Database(tmp_path / "x.db")
     monkeypatch.setattr("app.pipeline.get_provider", lambda: FakeMusic())
     monkeypatch.setattr(fx, "PAINTING_LOOP_SEC", 6.0)
+    monkeypatch.setattr(paintings, "BUNDLED_DIR", tmp_path / "no_bundled")   # repodaki tablolar testte yok
     db.set_setting("daily_min_sec", "60")
     db.set_setting("daily_max_sec", "60")
     for p in paintings.paintings():
@@ -85,3 +86,18 @@ def test_christmas_long_video(pipe, tmp_path, monkeypatch):
     xmas = pipe.db.query("SELECT id FROM tracks WHERE theme = 'christmas'")
     assert len(xmas) == 2
     assert media.duration(Path(v["video_path"])) >= 55
+
+
+def test_bundled_paintings_are_available_and_hideable(tmp_path, monkeypatch):
+    b = tmp_path / "bundled"
+    b.mkdir()
+    _painting(b / "christmas_a.png")
+    monkeypatch.setattr(paintings, "BUNDLED_DIR", b)
+    for p in paintings.paintings():
+        if p.parent != b:
+            p.unlink()
+    (paintings.paint_dir() / ".hidden").unlink(missing_ok=True)
+    assert [p.name for p in paintings.paintings()] == ["christmas_a.png"]
+    assert paintings.remove("christmas_a") and paintings.paintings() == []   # gizlendi, dosya duruyor
+    assert (b / "christmas_a.png").exists()
+    (paintings.paint_dir() / ".hidden").unlink()

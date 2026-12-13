@@ -27,3 +27,10 @@ def _no_network(monkeypatch):
     def offline(*a, **k):
         raise requests.RequestException("testlerde ağ kapalı")
     monkeypatch.setattr(stock, "_get", offline)
+
+
+@pytest.fixture(autouse=True)
+def _no_bundled_paintings(monkeypatch, tmp_path):
+    """Repodaki Noel tabloları testlerde kullanılmasın (tablo testleri kendi tablolarını ekler)."""
+    from app import paintings
+    monkeypatch.setattr(paintings, "BUNDLED_DIR", tmp_path / "_no_bundled_paintings")

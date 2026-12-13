@@ -19,6 +19,7 @@ from .config import CONFIG
 log = logging.getLogger(__name__)
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+BUNDLED_DIR = Path(__file__).resolve().parent.parent / "assets" / "paintings"   # repoya eklenen tablolar
 UA = {"User-Agent": "EvermoreRomanceBot/1.0"}
 
 
@@ -28,8 +29,15 @@ def paint_dir() -> Path:
     return d
 
 
+def bundled() -> list[Path]:
+    return sorted(p for p in BUNDLED_DIR.iterdir() if p.suffix.lower() in IMAGE_EXT) if BUNDLED_DIR.exists() else []
+
+
 def paintings() -> list[Path]:
-    return sorted(p for p in paint_dir().iterdir() if p.suffix.lower() in IMAGE_EXT)
+    """Kullanılan tablolar: Telegram'dan eklenenler + repodaki hazır tablolar (/tablo sil ile gizlenebilir)."""
+    hidden = set((paint_dir() / ".hidden").read_text().split()) if (paint_dir() / ".hidden").exists() else set()
+    own = [p for p in paint_dir().iterdir() if p.suffix.lower() in IMAGE_EXT]
+    return sorted([*own, *(p for p in bundled() if p.name not in hidden)], key=lambda p: p.name)
 
 
 def _save_image(src: Path, hint: str = "tablo") -> Path:
@@ -65,7 +73,11 @@ def add_file(path: Path, hint: str = "tablo") -> Path:
 def remove(name: str) -> bool:
     for p in paintings():
         if p.name == name or p.stem == name:
-            p.unlink()
+            if p.parent == BUNDLED_DIR:   # repodaki tablo silinmez, gizlenir
+                f = paint_dir() / ".hidden"
+                f.write_text((f.read_text() if f.exists() else "") + p.name + "\n")
+            else:
+                p.unlink()
             return True
     return False
 
@@ -73,7 +85,7 @@ def remove(name: str) -> bool:
 def loop_for(image: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
     """Resmin (önbellekli) kar + pırıltı döngüsü."""
     w, h = size
-    key = hashlib.sha1(f"{image.name}:{image.stat().st_size}:{w}x{h}:v1".encode()).hexdigest()[:12]
+    key = hashlib.sha1(f"{image.name}:{image.stat().st_size}:{w}x{h}:v2".encode()).hexdigest()[:12]
     out = fireplace.cache_dir() / f"paint_{key}.mp4"
     if out.exists():
         out.touch()

@@ -178,6 +178,7 @@ class Bot:
         self._recover()
         self.schedule_jobs()
         await self._start_web()
+        asyncio.create_task(self._announce_paintings())
         await self.notify(f"🤖 Bot başladı ({profiles.current().key} · {html.escape(profiles.channel_name())}). " + ("(DRY_RUN: YouTube'a yükleme yapılmayacak)" if CONFIG.dry_run else "")
                           + "\n/yardim ile komutları görebilirsiniz.")
 
@@ -411,6 +412,36 @@ class Bot:
             log.exception("Mix üretim hatası")
             await self.notify(f"⚠️ Uzun mix üretilemedi:\n<code>{html.escape(str(e)[:800])}</code>\n"
                               "Üretilen parçalar kütüphanede kaldı; bir sonraki /uret onları kullanır.")
+
+    async def _announce_paintings(self) -> None:
+        """Repoya yeni tablo eklendiyse: her biri için kar + pırıltı önizlemesini Telegram'a bir kez gönder."""
+        names = ",".join(p.name for p in paintings.bundled())
+        if not names or self.db.get_setting("paintings_announced") == names:
+            return
+        await asyncio.sleep(30)  # bot açılışı otursun
+        try:
+            await self.notify(f"🎄 {len(paintings.bundled())} yeni Noel tablosu eklendi; kar + pırıltı örnekleri "
+                              "hazırlanıyor (birkaç dk)…")
+            for img in paintings.bundled():
+                loop = await self.run_heavy("tablo örneği", lambda progress, i=img: paintings.loop_for(i, (1920, 1080)))
+                prev = await asyncio.to_thread(media.make_video_preview, loop, loop.with_name("preview_" + loop.name),
+                                               0.0, 20.0, 720)
+                for uid in CONFIG.admin_ids:
+                    with open(prev, "rb") as fh:
+                        await self.app.bot.send_video(uid, fh, caption=f"🎨 {img.stem.replace('_', ' ').title()}",
+                                                      read_timeout=120, write_timeout=120)
+            short = await self.run_heavy("Short örneği",
+                                         lambda progress: paintings.loop_for(paintings.bundled()[0], (1080, 1920)))
+            sprev = await asyncio.to_thread(media.make_video_preview, short, short.with_name("preview_" + short.name),
+                                            0.0, 15.0, 1280)
+            for uid in CONFIG.admin_ids:
+                with open(sprev, "rb") as fh:
+                    await self.app.bot.send_video(uid, fh, caption="📱 Dikey (Shorts) örneği",
+                                                  read_timeout=120, write_timeout=120)
+            self.db.set_setting("paintings_announced", names)
+            await self.notify("✅ Tablolar hazır. Noel uzun videosu için /noel yazın (yalnız kütüphaneden: /noel 0).")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Tablo örnekleri gönderilemedi: %s", e)
 
     async def _add_painting_file(self, msg) -> None:
         f = msg.photo[-1] if msg.photo else msg.document
