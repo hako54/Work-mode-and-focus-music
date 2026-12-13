@@ -51,6 +51,8 @@ class _Particles:
         PW, PH = size  # noqa: N806 — bu katmanın çözünürlüğü
         if kind == "snow":
             n, travel, sizes, bright = 140, (10.0, 22.0), (0.8, 2.6), (0.35, 0.85)
+        elif kind == "xmas_snow":   # tablo sahnesi: belirgin, bol kar (yakındaki iri, uzaktaki ince taneler)
+            n, travel, sizes, bright = 320, (7.0, 16.0), (1.0, 3.4), (0.55, 1.0)
         elif kind == "embers":
             n, travel, sizes, bright = 40, (7.0, 14.0), (1.0, 2.0), (1.0, 1.6)
         else:  # dust: büyük, soluk, yavaş bokeh
@@ -78,8 +80,8 @@ class _Particles:
         m = len(self.lights)
         self.tw_k = rng.integers(2, 9, m)                # döngüde tam sayı kez parlar (periyodik)
         self.tw_phase = rng.uniform(0, 2 * math.pi, m)
-        self.tw_bright = rng.uniform(0.5, 1.0, m)
-        self.tw_sprites = [_sprite(r) for r in rng.uniform(0.7, 1.4, m)]
+        self.tw_bright = rng.uniform(0.8, 1.4, m)
+        self.tw_sprites = [_sprite(r) for r in rng.uniform(1.0, 2.0, m)]
 
     def _stamp(self, img: np.ndarray, s: np.ndarray, x: float, y: float, b: float) -> None:
         PW, PH = self.w, self.h  # noqa: N806
@@ -105,7 +107,7 @@ class _Particles:
             prog = (u * self.cycles[i] + self.off[i]) % 1.0
             sway = self.sway_a[i] * math.sin(self.sway_k[i] * tau + self.phase[i])
             b = self.bright[i]
-            if self.kind == "snow":
+            if self.kind in ("snow", "xmas_snow"):
                 y = (self.y0[i] + prog * (PH + 20)) % (PH + 20) - 10
                 x = (self.x0[i] + sway) % PW
             elif self.kind == "embers":
@@ -216,7 +218,7 @@ def painting_loop(image: Path, out: Path, size: tuple[int, int] = (1920, 1080), 
     w, h = size
     L = round((length or PAINTING_LOOP_SEC) * media.FPS) / media.FPS
     lights = light_points(image)
-    field = _Particles("snow", L, seed, size=(PAINT_W, PAINT_H), lights=lights)
+    field = _Particles("xmas_snow", L, seed, size=(PAINT_W, PAINT_H), lights=lights)
     if not snow:
         field.n = 0
     chain = (f"[0:v]fps={media.FPS},{_fit(size)},format=gbrp[base];"
