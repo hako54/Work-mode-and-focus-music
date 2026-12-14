@@ -17,7 +17,7 @@ from .config import CONFIG
 from .db import Database, iso, parse_iso, tags_of, utcnow
 from .music import get_provider
 from .styles import STYLE_BY_KEY, Style, active_styles, build_image_prompt, build_music_prompt, pick_style
-from .themes import EN_LABEL, SCENES, THEME_BY_KEY, Theme, people_queries, pick_theme
+from .themes import EN_LABEL, FESTIVE_WORDS, SCENES, THEME_BY_KEY, Theme, people_queries, pick_theme
 
 log = logging.getLogger(__name__)
 MIX_XFADE = 6.0          # uzun mixte parçalar arası crossfade (sn)
@@ -506,7 +506,7 @@ class Pipeline:
                    theme_key: str = "") -> Path | None:
         """Pexels'ten n farklı gerçek çekim (25'er sn ağır çekim, yumuşak geçiş), ~5 dk'lık döngü; 2 Mbps sınırı."""
         used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
-        items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=n)
+        items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=n, **self._festive(theme_key))
         raw, loop = d / "real_raw.mp4", d / "collage.mp4"
         try:
             if len(items) < 2:
@@ -525,10 +525,18 @@ class Pipeline:
             raw.unlink(missing_ok=True)
             shutil.rmtree(d / "stock", ignore_errors=True)
 
+    @staticmethod
+    def _festive(theme_key: str) -> dict:
+        """Noel: yalnızca ışıklarla süslü ev/sokak/pazar çekimleri (açıklama kelimesi + karede sıcak ışık kontrolü)."""
+        if theme_key != "christmas":
+            return {}
+        return {"require_words": FESTIVE_WORDS, "accept": lambda p: stock.festive_score(p) >= stock.FESTIVE_MIN}
+
     def christmas_samples(self, dest: Path, n: int = 3) -> list[Path]:
         """Telegram için gerçek Noel sokağı örnekleri (her biri ~20 sn, 720p, sessiz)."""
         dest.mkdir(parents=True, exist_ok=True)
-        items = stock.fetch_scene_clips(SCENES["christmas"].queries, dest / "dl", set(), random.Random(), n=n)
+        items = stock.fetch_scene_clips(SCENES["christmas"].queries, dest / "dl", set(), random.Random(), n=n,
+                                        **self._festive("christmas"))
         out = []
         try:
             for k, it in enumerate(items):
@@ -820,7 +828,8 @@ class Pipeline:
             items, people_items = stock.fetch_people_scene(people_queries(theme.key, t["series"]), queries,
                                                            d / "stock", used, rng, n=self._scene_shots(video_id))
         elif mode == "sequence":
-            items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=self._scene_shots(video_id))
+            items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=self._scene_shots(video_id),
+                                            **self._festive(theme.key))
         else:
             items = []
         if len(items) < 2:  # tek çekimle devam (bulunan tek klip ya da fotoğraf)

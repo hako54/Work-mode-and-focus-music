@@ -118,8 +118,9 @@ def test_real_alpine_streets_for_christmas(pipe, monkeypatch, tmp_path):
     from app.themes import SCENES
     asked = []
 
-    def clips(queries, dest, used, rng, n=3):
+    def clips(queries, dest, used, rng, n=3, **k):
         asked.append(queries)
+        assert k.get("require_words") and k.get("accept")      # Noel: ışık filtresi açık
         return [_clip(dest, f"r{i}", c) for i, c in enumerate(("white", "gray", "blue"))][:n]
     monkeypatch.setattr(stock, "available", lambda: True)
     monkeypatch.setattr(stock, "fetch_scene_clips", clips)
@@ -127,7 +128,7 @@ def test_real_alpine_streets_for_christmas(pipe, monkeypatch, tmp_path):
     monkeypatch.setattr(stock, "fetch_photos", lambda *a, **k: [])
     monkeypatch.setattr(pipe, "SCENE_SHOT_SEC", 4.0)
     monkeypatch.setattr(pipe, "SCENE_SHOT_XFADE", 1.0)
-    assert any("hallstatt" in q for q in SCENES["christmas"].queries)
+    assert all("christmas" in q for q in SCENES["christmas"].queries)
     # günlük: gerçek çekim (stok), tablo değil
     vid = pipe.create_daily(series_key="jazz", theme_key="christmas")
     assert (Path(pipe.db.video(vid)["video_path"]).parent / "visual.txt").read_text() == "scene"
@@ -145,3 +146,43 @@ def test_real_alpine_streets_for_christmas(pipe, monkeypatch, tmp_path):
     pipe.db.set_setting("xmas_visual", "painting")
     with pytest.raises(ValueError, match="tablo"):
         pipe.create_christmas()
+
+
+def test_festive_filter_keeps_decorated_houses(tmp_path, monkeypatch):
+    import random
+    import subprocess
+    from app import stock
+
+    def vid(name, arr):
+        Image.fromarray(arr).save(tmp_path / f"{name}.png")
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-i", str(tmp_path / f"{name}.png"), "-t", "4",
+                        "-r", "30", "-pix_fmt", "yuv420p", str(tmp_path / f"{name}.mp4")], check=True)
+        return tmp_path / f"{name}.mp4"
+    lit = np.zeros((360, 640, 3), np.uint8)
+    lit[..., 2] = 70                                            # gece; pencereler ve süs ışıkları
+    for x, y in np.random.default_rng(2).integers(0, [640, 360], size=(120, 2)):
+        lit[max(0, y - 3):y + 3, max(0, x - 3):x + 3] = (255, 210, 120)
+    road = np.full((360, 640, 3), 150, np.uint8)
+    assert stock.festive_score(vid("lit", lit)) >= stock.FESTIVE_MIN > stock.festive_score(vid("road", road))
+
+    files = {"1": tmp_path / "lit.mp4", "2": tmp_path / "road.mp4", "3": tmp_path / "lit.mp4"}
+
+    def fake_get(path, params):
+        return {"videos": [
+            {"id": 1, "duration": 20, "url": "https://www.pexels.com/video/christmas-lights-on-houses-1/",
+             "video_files": [{"link": "1"}]},
+            {"id": 2, "duration": 20, "url": "https://www.pexels.com/video/christmas-road-in-snow-2/",
+             "video_files": [{"link": "2"}]},
+            {"id": 3, "duration": 20, "url": "https://www.pexels.com/video/snowy-road-mountains-3/",
+             "video_files": [{"link": "3"}]}]}
+    monkeypatch.setattr(stock, "available", lambda: True)
+    monkeypatch.setattr(stock, "_get", fake_get)
+    monkeypatch.setattr(stock, "_calm", lambda v: True)
+    monkeypatch.setattr(stock, "_best_file", lambda files_: files_[0])
+    monkeypatch.setattr(stock, "slow_factor", lambda f: 1.0)
+    monkeypatch.setattr(stock, "_download", lambda url, out: (out.write_bytes(files[url].read_bytes()), out)[1])
+    from app.themes import FESTIVE_WORDS
+    got = stock.fetch_scene_clips(("christmas lights house night",), tmp_path / "dl", set(), random.Random(1), n=3,
+                                  require_words=FESTIVE_WORDS,
+                                  accept=lambda p: stock.festive_score(p) >= stock.FESTIVE_MIN)
+    assert [g.provider_id for g in got] == ["v1"]   # ışıksız yol (v2) ve Noel kelimesi olmayan (v3) elendi

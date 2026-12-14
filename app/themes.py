@@ -101,7 +101,7 @@ THEMES: tuple[Theme, ...] = (
           "a cozy Christmas Eve in a snowy village, gentle sleigh bells, soft celesta and warm piano, "
           "a peaceful festive glow",
           "a snowy Christmas village at night with glowing windows, fairy lights, wreaths and softly falling snow",
-          ("hallstatt winter", "alpine village christmas snow", "walking snowy street christmas lights"),
+          ("christmas lights house night", "christmas market night", "christmas street lights night"),
           ("christmas village snow", "christmas lights snow", "snowy christmas street"), "🎄"),
 )
 
@@ -203,9 +203,9 @@ SCENES: dict[str, Scene] = {
     "candlelight": Scene(("candlelight dinner romantic", "candles dinner table night", "romantic candles"),
                          "by Candlelight", "Candlelit Dinner Ambience",
                          "an intimate candlelit dinner table for two with roses and warm soft light"),
-    "christmas": Scene(("hallstatt winter", "alpine village winter street", "walking snowy street christmas lights",
-                        "christmas market old town snow", "snowy village street night lights",
-                        "austria winter village"),
+    "christmas": Scene(("christmas lights house night", "christmas decorated houses snow", "christmas market night",
+                        "christmas street lights night", "christmas village lights snow",
+                        "house decorated christmas lights"),
                        "in a Snowy Christmas Village", "Christmas Village Ambience",
                        "a snowy Christmas village at night with glowing windows, fairy lights, wreaths, lanterns "
                        "and softly falling snow"),
@@ -236,6 +236,10 @@ REVERSIBLE = frozenset({"lake", "night_sky", "city_night", "sunset", "candleligh
 
 
 # Kapak fotoğrafı aramaları: temaya uygun, insan içeren (çift / kadın), sıcak ve romantik — müstehcen değil.
+# Noel çekimlerinde Pexels açıklamasında aranan kelimeler (süssüz yol/manzara elensin)
+FESTIVE_WORDS = ("christmas", "xmas", "light", "festive", "decorat", "market", "holiday", "advent", "garland",
+                 "lantern", "ornament")
+
 PEOPLE_QUERIES: dict[str, tuple[str, ...]] = {
     "fireplace": ("couple by fireplace blanket", "woman reading by fireplace", "couple cozy fireplace night"),
     "autumn": ("couple autumn park walk", "woman autumn leaves smiling", "couple autumn forest"),

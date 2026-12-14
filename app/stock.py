@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import random
+import subprocess
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -188,10 +189,38 @@ def fetch_scene(queries: tuple[str, ...], dest: Path, used: set[str], rng: rando
     return None
 
 
+def festive_score(path: Path) -> float:
+    """Noel ışıkları ölçüsü: akşam/gece karesinde sıcak, parlak ışık noktalarının oranı (3 karenin ortancası).
+
+    Işıksız yol/manzara ve gündüz çekimleri ~0 alır; süslü evler, ışıklı sokaklar, Noel pazarları yüksek."""
+    import numpy as np
+    total = media.duration(path)
+    vals = []
+    for frac in (0.2, 0.5, 0.8):
+        proc = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{total * frac:.2f}", "-i", str(path), "-frames:v", "1",
+                               "-vf", "scale=640:360", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True)
+        if proc.returncode != 0 or len(proc.stdout) < 640 * 360 * 3:
+            continue
+        a = np.frombuffer(proc.stdout[:640 * 360 * 3], np.uint8).reshape(360, 640, 3).astype(np.float32) / 255
+        lum = a.mean(axis=2)
+        # küçük peri ışıkları da sayılsın: sıcak (kırmızı > mavi), parlak ve çevresinden belirgin noktalar
+        warm = (a[..., 0] > 0.62) & (a[..., 0] >= a[..., 2] + 0.08) & (lum > 0.45)
+        night = 1.0 if lum.mean() < 0.42 else 0.3      # akşam/gece çekimi tercih
+        vals.append(float(warm.mean()) * night)
+    return sorted(vals)[len(vals) // 2] if vals else 0.0
+
+
+FESTIVE_MIN = 0.003   # karenin en az ~%0,3'ü sıcak ışık (süs ışıkları, aydınlık pencereler)
+
+
 def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng: random.Random,
-                      n: int = 3) -> list[StockItem]:
+                      n: int = 3, require_words: tuple[str, ...] = (),
+                      accept=None, max_downloads: int | None = None) -> list[StockItem]:
     """Aynı temadan farklı çekimler, en fazla n video. Her aramadan en fazla birkaç klip alınır ki
-    sahneler çeşitlensin; aramalar biterse ikinci turda kalanlardan tamamlanır."""
+    sahneler çeşitlensin; aramalar biterse ikinci turda kalanlardan tamamlanır.
+
+    require_words: Pexels açıklamasında (url) bu kelimelerden biri olmalı. accept: indirilen klibi kontrol eden
+    fonksiyon (False ise atılır, sıradaki denenir); en fazla max_downloads indirme."""
     if not available():
         return []
     dest.mkdir(parents=True, exist_ok=True)
@@ -206,15 +235,18 @@ def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng:
             log.warning("Pexels sahne araması başarısız (%s): %s", q, e)
             continue
         vids = [v for v in res.get("videos", []) if v.get("duration", 0) >= 12 and f"v{v['id']}" not in used
-                and _calm(v)]
+                and _calm(v) and (not require_words
+                                  or any(w in str(v.get("url", "")).lower() for w in require_words))]
         vids = rng.sample(vids[:12], min(12, len(vids)))
         pools.append(vids[:per_query])
         leftovers += vids[per_query:]
     # aramalar arasında sırayla (çift sahnesi, mekân, çift, mekân…), sonra kalanlar
     order = [pool[i] for i in range(per_query) for pool in pools if i < len(pool)] + leftovers
     seen: set[int] = set()
+    downloads = 0
+    limit = max_downloads or n * 3
     for v in order:
-        if len(out) >= n:
+        if len(out) >= n or downloads >= limit:
             break
         if v.get("id") in seen:
             continue
@@ -224,9 +256,16 @@ def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng:
             continue
         pid = f"v{v['id']}"
         try:
-            out.append(StockItem(pid, "video", _download(f["link"], dest / f"{pid}.mp4"), slow_factor(f)))
+            path = _download(f["link"], dest / f"{pid}.mp4")
+            downloads += 1
         except requests.RequestException as e:
             log.warning("Sahne klibi indirilemedi (%s): %s", pid, e)
+            continue
+        if accept is not None and not accept(path):
+            log.info("Klip elendi (%s): aranan görüntü yok", pid)
+            path.unlink(missing_ok=True)
+            continue
+        out.append(StockItem(pid, "video", path, slow_factor(f)))
     return out
 
 
