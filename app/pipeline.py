@@ -17,7 +17,7 @@ from .config import CONFIG
 from .db import Database, iso, parse_iso, tags_of, utcnow
 from .music import get_provider
 from .styles import STYLE_BY_KEY, Style, active_styles, build_image_prompt, build_music_prompt, pick_style
-from .themes import EN_LABEL, FESTIVE_WORDS, SCENES, THEME_BY_KEY, Theme, people_queries, pick_theme
+from .themes import EN_LABEL, NOT_WINTER, SCENES, XMAS_LABEL, XMAS_REQUIRE, XMAS_TEXT, XMAS_VARIANTS, THEME_BY_KEY, Theme, people_queries, pick_theme
 
 log = logging.getLogger(__name__)
 MIX_XFADE = 6.0          # uzun mixte parçalar arası crossfade (sn)
@@ -393,7 +393,7 @@ class Pipeline:
     XMAS_MIX_THEMES = ("christmas", "winter", "fireplace", "candlelight", "cafe", "night_sky")
     XMAS_SEG_SEC = (600, 900)   # tablolar 10-15 dk'da bir yumuşak geçişle değişir
 
-    def create_christmas(self, progress: Progress = _noop, new_tracks: int = 0) -> int:
+    def create_christmas(self, progress: Progress = _noop, new_tracks: int = 0, variant: str | None = None) -> int:
         """Noel uzun videosu: tablo sahneleri (kar + pırıltı, kamera sabit) + Noel/kış havasında parçalar.
 
         new_tracks: önce bu kadar yeni Noel parçası üretilir (kredi harcar); kalanı kütüphaneden (kredisiz)."""
@@ -451,9 +451,12 @@ class Pipeline:
                     c.execute("INSERT INTO compilation_tracks(video_id, track_id, position, start_sec) "
                               "VALUES (?, ?, ?, ?)", (video_id, r["id"], pos, s0))
             loop = None
+            scene_text = SCENES["christmas"].text
             if real:
-                progress("🎄 Gerçek çekimler indiriliyor: Hallstatt / Alp köyü karlı sokakları (12 çekim)")
-                loop = self._real_loop(d, SCENES["christmas"].queries, rng, n=12, theme_key="christmas")
+                var = self.xmas_variant(variant)
+                progress(f"🎄 Gerçek çekimler indiriliyor: {XMAS_LABEL[var]} (aynı çekimden, 12 çekim)")
+                loop = self._real_loop(d, XMAS_VARIANTS[var], rng, n=12, theme_key="christmas", variant=var)
+                scene_text = XMAS_TEXT[var]
             if loop is not None:
                 out = media.mux(loop, d / "mix.mp3", d / "video.mp4")
             else:
@@ -474,7 +477,8 @@ class Pipeline:
             progress("✍️ Başlık ve açıklama yazılıyor")
             tracklist, total = self._compilation_tracklist(video_id)
             focus = self.long_focus(lead.key)
-            meta = metadata.generate("compilation", STYLE_BY_KEY[base[0]["style_key"]], total, SCENES["christmas"].text,
+            meta = metadata.generate("compilation", STYLE_BY_KEY[base[0]["style_key"]], total,
+                                     scene_text,
                                      self.recent_titles(), series_key=lead.key, focus=focus,
                                      theme_key="christmas", theme_label="Christmas Village",
                                      extra="Cozy Christmas music video: a painted snowy Christmas village at night, "
@@ -503,14 +507,15 @@ class Pipeline:
         return video_id
 
     def _real_loop(self, d: Path, queries: tuple[str, ...], rng: random.Random, n: int = 12,
-                   theme_key: str = "") -> Path | None:
+                   theme_key: str = "", variant: str = "street") -> Path | None:
         """Pexels'ten n farklı gerçek çekim (25'er sn ağır çekim, yumuşak geçiş), ~5 dk'lık döngü; 2 Mbps sınırı."""
         used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
-        items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=n, **self._festive(theme_key))
+        items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=n, **self._festive(theme_key, variant))
         raw, loop = d / "real_raw.mp4", d / "collage.mp4"
         try:
             if len(items) < 2:
                 return None
+            items = stock.order_by_look(items)   # renk/ışığı birbirine yakın çekimler art arda
             stock.build_collage(items, raw, (1920, 1080), seg_sec=self.SCENE_SHOT_SEC, xfade=self.SCENE_SHOT_XFADE,
                                 min_items=2)
             media.run(["ffmpeg", "-y", "-i", str(raw), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "23",
@@ -526,29 +531,49 @@ class Pipeline:
             shutil.rmtree(d / "stock", ignore_errors=True)
 
     @staticmethod
-    def _festive(theme_key: str) -> dict:
-        """Noel: yalnızca ışıklarla süslü ev/sokak/pazar çekimleri (açıklama kelimesi + karede sıcak ışık kontrolü)."""
+    def _festive(theme_key: str, variant: str = "street") -> dict:
+        """Noel: kışlık, ışıklı, süslü çekimler; aynı çekimden olanlar önce (devamlılık), yaz çekimleri elenir."""
         if theme_key != "christmas":
             return {}
-        return {"require_words": FESTIVE_WORDS, "accept": lambda p: stock.festive_score(p) >= stock.FESTIVE_MIN}
+        return {"require_words": XMAS_REQUIRE[variant], "exclude_words": NOT_WINTER, "same_shoot": True,
+                "accept": lambda p: stock.festive_score(p) >= stock.FESTIVE_MIN}
 
-    def christmas_samples(self, dest: Path, n: int = 3) -> list[Path]:
-        """Telegram için gerçek Noel sokağı örnekleri (her biri ~20 sn, 720p, sessiz)."""
+    def xmas_variant(self, wanted: str | None = None) -> str:
+        """Noel görüntü seçeneği: street (süslü evler, karlı sokaklar) | room (şömineli süslü oda, dışarıda kar).
+
+        xmas_visual: real/street, room ya da both (sırayla)."""
+        if wanted in XMAS_VARIANTS:
+            return wanted
+        mode = self.db.get_setting("xmas_visual") or "real"
+        if mode in XMAS_VARIANTS:
+            return mode
+        if mode == "both":
+            v = "room" if self.db.get_setting("last_xmas_variant") == "street" else "street"
+            self.db.set_setting("last_xmas_variant", v)
+            return v
+        return "street"
+
+    def christmas_samples(self, dest: Path, variant: str = "street", n: int = 4) -> Path | None:
+        """Telegram için örnek: o seçenekten n çekim, gerçek videodaki gibi art arda ve geçişli (~30 sn, 720p)."""
         dest.mkdir(parents=True, exist_ok=True)
-        items = stock.fetch_scene_clips(SCENES["christmas"].queries, dest / "dl", set(), random.Random(), n=n,
-                                        **self._festive("christmas"))
-        out = []
+        items = stock.fetch_scene_clips(XMAS_VARIANTS[variant], dest / "dl", set(), random.Random(), n=n,
+                                        **self._festive("christmas", variant))
+        out = dest / f"xmas_{variant}.mp4"
+        raw = dest / f"xmas_{variant}_raw.mp4"
         try:
-            for k, it in enumerate(items):
-                slow = stock.slow_down(it, dest / f"slow_{k}.mp4", max_out=20)
-                prev = dest / f"xmas_real_{k + 1}.mp4"
-                media.run(["ffmpeg", "-y", "-i", str(slow), "-vf", "scale=-2:720", "-c:v", "libx264", "-preset",
-                           "veryfast", "-crf", "26", "-movflags", "+faststart", str(prev)])
-                slow.unlink(missing_ok=True)
-                out.append(prev)
+            if not items:
+                return None
+            items = stock.order_by_look(items)
+            if len(items) >= 2:
+                stock.build_collage(items, raw, (1280, 720), seg_sec=9.0, xfade=2.0, min_items=2)
+            else:
+                stock.slow_down(items[0], raw, max_out=20)
+            media.run(["ffmpeg", "-y", "-i", str(raw), "-vf", "scale=-2:720", "-an", "-c:v", "libx264", "-preset",
+                       "veryfast", "-crf", "26", "-movflags", "+faststart", str(out)])
+            return out
         finally:
+            raw.unlink(missing_ok=True)
             shutil.rmtree(dest / "dl", ignore_errors=True)
-        return out
 
     def _continuation_visuals(self, video_id: int, theme: Theme, ser, rng: random.Random) -> Path:
         """12 farklı çekim (insanlı olanlar hep aynı kişiler), 25'er sn: ~5 dk'lık döngü; bit hızı 2 Mbps."""
@@ -828,8 +853,13 @@ class Pipeline:
             items, people_items = stock.fetch_people_scene(people_queries(theme.key, t["series"]), queries,
                                                            d / "stock", used, rng, n=self._scene_shots(video_id))
         elif mode == "sequence":
+            var = self.xmas_variant() if theme.key == "christmas" else "street"
+            if theme.key == "christmas":
+                queries = XMAS_VARIANTS[var]
             items = stock.fetch_scene_clips(queries, d / "stock", used, rng, n=self._scene_shots(video_id),
-                                            **self._festive(theme.key))
+                                            **self._festive(theme.key, var))
+            if theme.key == "christmas":
+                items = stock.order_by_look(items)
         else:
             items = []
         if len(items) < 2:  # tek çekimle devam (bulunan tek klip ya da fotoğraf)

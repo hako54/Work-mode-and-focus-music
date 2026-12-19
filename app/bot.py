@@ -54,7 +54,8 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
-/noel ornek – gerçek Noel sokağı örnek videoları
+/noel sokak | oda – 1) süslü evler, karlı sokaklar  2) şömineli süslü oda, dışarıda kar
+/noel ornek [oda|sokak] – iki seçeneğin örnek videoları
 /tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
 /yogun [gün] – o kadar gün günde 2 video (önce hazır parçalar) · /yogun kapat
 /kapakornek [tema] [seri] – örnek kapaklar (çift/kadın fotoğraflı, kredisiz)
@@ -180,7 +181,7 @@ class Bot:
         self.schedule_jobs()
         await self._start_web()
         asyncio.create_task(self._announce_paintings())
-        if self.db.get_setting("xmas_real_samples") != "1":
+        if self.db.get_setting("xmas_samples_v2") != "1":
             asyncio.create_task(self._send_christmas_samples(first_time=True))
         await self.notify(f"🤖 Bot başladı ({profiles.current().key} · {html.escape(profiles.channel_name())}). " + ("(DRY_RUN: YouTube'a yükleme yapılmayacak)" if CONFIG.dry_run else "")
                           + "\n/yardim ile komutları görebilirsiniz.")
@@ -446,31 +447,34 @@ class Bot:
         except Exception as e:  # noqa: BLE001
             log.warning("Tablo örnekleri gönderilemedi: %s", e)
 
-    async def _send_christmas_samples(self, first_time: bool = False) -> None:
-        """Gerçek Noel sokağı örnekleri (Pexels): Hallstatt / Alp köyü, karlı, ışıklı sokaklar."""
+    async def _send_christmas_samples(self, first_time: bool = False, variants: tuple[str, ...] = ("street", "room")
+                                      ) -> None:
+        """Gerçek Noel örnekleri: 1) süslü evler ve karlı sokaklar  2) şömineli süslü oda, dışarıda kar."""
         if first_time:
             await asyncio.sleep(60)
         if not stock.available():
             await self.notify("⚠️ Pexels anahtarı olmadan gerçek çekim örneği alınamıyor.")
             return
+        from .themes import XMAS_LABEL
         try:
-            await self.notify("🎄 Gerçekçi Noel sokağı örnekleri hazırlanıyor (Hallstatt / Alp köyleri, karlı "
-                              "sokaklar, yürüyormuş gibi çekimler)…")
+            await self.notify("🎄 Noel örnekleri hazırlanıyor: her seçenekten aynı çekimden, birbirinin devamı "
+                              "çekimler (kış + ışıklar; yaz çekimleri elenir)…")
             dest = fireplace.cache_dir() / "xmas_samples"
-            files = await self.run_heavy("Noel örnekleri", lambda progress: self.pipe.christmas_samples(dest))
-            if not files:
-                await self.notify("😕 Pexels'te uygun çekim bulunamadı; tekrar denemek için /noel ornek")
-                return
-            for k, f in enumerate(files, 1):
+            for k, var in enumerate(variants, 1):
+                f = await self.run_heavy("Noel örneği", lambda progress, v=var: self.pipe.christmas_samples(dest, v))
+                if f is None:
+                    await self.notify(f"😕 {k}. seçenek ({XMAS_LABEL[var]}) için uygun çekim bulunamadı.")
+                    continue
                 for uid in CONFIG.admin_ids:
                     with open(f, "rb") as fh:
-                        await self.app.bot.send_video(uid, fh, caption=f"🎬 Gerçek çekim örneği {k}",
-                                                      read_timeout=120, write_timeout=120)
+                        await self.app.bot.send_video(
+                            uid, fh, caption=f"🎬 {k}. seçenek: {XMAS_LABEL[var]}"
+                            + (" — /noel sokak" if var == "street" else " — /noel oda"),
+                            read_timeout=120, write_timeout=120)
                 f.unlink(missing_ok=True)
-            self.db.set_setting("xmas_real_samples", "1")
-            await self.notify("Noel videoları artık bu tür gerçek çekimlerle hazırlanacak (her videoda farklı 12 çekim). "
-                              "Başka örnekler: /noel ornek · Uzun video: /noel · Tabloya dönmek: "
-                              "/ayar xmas_visual painting")
+            self.db.set_setting("xmas_samples_v2", "1")
+            await self.notify("Uzun video: /noel sokak ya da /noel oda (yazmazsanız sırayla). Başka örnek: "
+                              "/noel ornek · yalnız oda örneği: /noel ornek oda")
         except Exception as e:  # noqa: BLE001
             log.warning("Noel örnekleri gönderilemedi: %s", e)
             await self.notify(f"⚠️ Örnekler hazırlanamadı: {html.escape(str(e)[:300])}")
@@ -522,10 +526,14 @@ class Bot:
 
     async def cmd_christmas(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """/noel [yeni parça sayısı]: Noel tablolarıyla 1-2 saatlik uzun video (varsayılan 3 yeni Noel parçası)."""
-        if ctx.args and ctx.args[0].lower() in ("ornek", "örnek", "sample"):
-            asyncio.create_task(self._send_christmas_samples())
+        args = [a.lower() for a in (ctx.args or [])]
+        variant = "room" if any(a in ("oda", "ic", "iç", "room", "sömine", "şömine") for a in args) else (
+            "street" if any(a in ("sokak", "dis", "dış", "street", "ev", "evler") for a in args) else None)
+        if args and args[0] in ("ornek", "örnek", "sample"):
+            asyncio.create_task(self._send_christmas_samples(variants=(variant,) if variant else ("street", "room")))
             return
-        n = int(ctx.args[0]) if ctx.args and ctx.args[0].isdigit() else 3
+        nums = [a for a in args if a.isdigit()]
+        n = int(nums[0]) if nums else 3
         n = min(n, 8)
         note = ""
         if n and CONFIG.elevenlabs_api_key and not CONFIG.dry_run:
@@ -541,7 +549,8 @@ class Bot:
 
         async def run() -> None:
             try:
-                vid = await self.run_heavy("Noel videosu", lambda progress: self.pipe.create_christmas(progress, n))
+                vid = await self.run_heavy("Noel videosu",
+                                           lambda progress: self.pipe.create_christmas(progress, n, variant))
                 await self.send_card(vid)
             except Exception as e:  # noqa: BLE001
                 log.exception("Noel videosu hatası")
@@ -1600,7 +1609,8 @@ def validate_setting(key: str, value: str) -> str | None:
         bad = [x for x in value.replace(" ", "").split(",") if x and x not in _TB]
         return f"bilinmeyen tema: {', '.join(bad)} (/temalar)" if bad else None
     if key == "xmas_visual":
-        return None if value in ("real", "painting") else "real ya da painting olmalı"
+        return None if value in ("real", "street", "room", "both", "painting") else \
+            "street, room, both ya da painting olmalı"
     if key == "long_focus_series":
         from .series import SERIES_BY_KEY as _SB
         bad = [x for x in value.replace(" ", "").split(",") if x and x not in _SB]

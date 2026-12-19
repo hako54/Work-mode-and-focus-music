@@ -236,9 +236,28 @@ REVERSIBLE = frozenset({"lake", "night_sky", "city_night", "sunset", "candleligh
 
 
 # Kapak fotoğrafı aramaları: temaya uygun, insan içeren (çift / kadın), sıcak ve romantik — müstehcen değil.
-# Noel çekimlerinde Pexels açıklamasında aranan kelimeler (süssüz yol/manzara elensin)
-FESTIVE_WORDS = ("christmas", "xmas", "light", "festive", "decorat", "market", "holiday", "advent", "garland",
-                 "lantern", "ornament")
+# Noel çekimleri: iki seçenek. Hep kış + Noel; yaz/bahar çekimleri adından ve renginden elenir.
+XMAS_VARIANTS: dict[str, tuple[str, ...]] = {
+    # 1) Dışarısı: ışıklarla süslü evler, karlı Noel sokakları ve pazarları (gece)
+    "street": ("christmas lights houses snow night", "snowy christmas street night", "christmas market snow night",
+               "christmas village snow night lights", "house decorated christmas lights snow"),
+    # 2) İçerisi: Noel için süslenmiş oda, şömine karşısında; pencereden dışarıda kar yağıyor
+    "room": ("christmas living room fireplace", "cozy christmas fireplace night", "christmas tree fireplace living room",
+             "snowing outside window christmas", "christmas decorated room fireplace window",
+             "fireplace christmas stockings"),
+}
+XMAS_LABEL = {"street": "süslü evler ve karlı sokaklar", "room": "şömineli, süslü oda; dışarıda kar"}
+XMAS_TEXT = {
+    "street": "snowy Christmas streets at night with houses decorated in warm fairy lights, wreaths and lanterns",
+    "room": "a cozy living room decorated for Christmas, a crackling fireplace and a glowing tree, "
+            "snow falling softly outside the window",
+}
+XMAS_REQUIRE = {"street": ("christmas", "xmas", "advent", "snow", "winter"),
+                "room": ("christmas", "xmas", "advent", "fireplace", "winter", "snow")}
+NOT_WINTER = ("summer", "beach", "spring", "sunny", "tropical", "palm", "pool", "ocean", "desert", "flower",
+              "garden", "halloween", "easter", "autumn", "sunflower", "picnic")
+# eski ad (geri uyum)
+FESTIVE_WORDS = XMAS_REQUIRE["street"]
 
 PEOPLE_QUERIES: dict[str, tuple[str, ...]] = {
     "fireplace": ("couple by fireplace blanket", "woman reading by fireplace", "couple cozy fireplace night"),

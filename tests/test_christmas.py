@@ -121,6 +121,7 @@ def test_real_alpine_streets_for_christmas(pipe, monkeypatch, tmp_path):
     def clips(queries, dest, used, rng, n=3, **k):
         asked.append(queries)
         assert k.get("require_words") and k.get("accept")      # Noel: ışık filtresi açık
+        assert k.get("same_shoot") and "summer" in k.get("exclude_words", ())   # devamlılık + yaz elenir
         return [_clip(dest, f"r{i}", c) for i, c in enumerate(("white", "gray", "blue"))][:n]
     monkeypatch.setattr(stock, "available", lambda: True)
     monkeypatch.setattr(stock, "fetch_scene_clips", clips)
@@ -128,7 +129,8 @@ def test_real_alpine_streets_for_christmas(pipe, monkeypatch, tmp_path):
     monkeypatch.setattr(stock, "fetch_photos", lambda *a, **k: [])
     monkeypatch.setattr(pipe, "SCENE_SHOT_SEC", 4.0)
     monkeypatch.setattr(pipe, "SCENE_SHOT_XFADE", 1.0)
-    assert all("christmas" in q for q in SCENES["christmas"].queries)
+    from app.themes import XMAS_VARIANTS
+    assert any("fireplace" in q for q in XMAS_VARIANTS["room"]) and any("snow" in q for q in XMAS_VARIANTS["street"])
     # günlük: gerçek çekim (stok), tablo değil
     vid = pipe.create_daily(series_key="jazz", theme_key="christmas")
     assert (Path(pipe.db.video(vid)["video_path"]).parent / "visual.txt").read_text() == "scene"
@@ -138,10 +140,13 @@ def test_real_alpine_streets_for_christmas(pipe, monkeypatch, tmp_path):
     cid = pipe.create_christmas(new_tracks=1)
     c = pipe.db.video(cid)
     assert c["status"] == "pending" and "christmas" in c["title"].lower()
-    assert media.duration(Path(c["video_path"])) >= 55 and asked[-1] == SCENES["christmas"].queries
-    # örnekler
-    files = pipe.christmas_samples(tmp_path / "s", n=2)
-    assert len(files) == 2 and all(media.duration(f) > 5 for f in files)
+    assert media.duration(Path(c["video_path"])) >= 55 and asked[-1] in XMAS_VARIANTS.values()
+    # oda seçeneği
+    pipe.create_christmas(new_tracks=0, variant="room")
+    assert asked[-1] == XMAS_VARIANTS["room"]
+    # örnek: art arda, geçişli tek video
+    f = pipe.christmas_samples(tmp_path / "s", "room", n=2)
+    assert f is not None and media.duration(f) > 10
     # tabloya dönmek mümkün
     pipe.db.set_setting("xmas_visual", "painting")
     with pytest.raises(ValueError, match="tablo"):
@@ -164,6 +169,9 @@ def test_festive_filter_keeps_decorated_houses(tmp_path, monkeypatch):
         lit[max(0, y - 3):y + 3, max(0, x - 3):x + 3] = (255, 210, 120)
     road = np.full((360, 640, 3), 150, np.uint8)
     assert stock.festive_score(vid("lit", lit)) >= stock.FESTIVE_MIN > stock.festive_score(vid("road", road))
+    summer = lit.copy()
+    summer[180:, :] = (60, 170, 70)                              # yemyeşil çimen/yaprak: yaz
+    assert stock.festive_score(vid("summer", summer)) == 0.0
 
     files = {"1": tmp_path / "lit.mp4", "2": tmp_path / "road.mp4", "3": tmp_path / "lit.mp4"}
 
@@ -173,7 +181,7 @@ def test_festive_filter_keeps_decorated_houses(tmp_path, monkeypatch):
              "video_files": [{"link": "1"}]},
             {"id": 2, "duration": 20, "url": "https://www.pexels.com/video/christmas-road-in-snow-2/",
              "video_files": [{"link": "2"}]},
-            {"id": 3, "duration": 20, "url": "https://www.pexels.com/video/snowy-road-mountains-3/",
+            {"id": 3, "duration": 20, "url": "https://www.pexels.com/video/mountain-road-at-night-3/",
              "video_files": [{"link": "3"}]}]}
     monkeypatch.setattr(stock, "available", lambda: True)
     monkeypatch.setattr(stock, "_get", fake_get)
@@ -186,3 +194,13 @@ def test_festive_filter_keeps_decorated_houses(tmp_path, monkeypatch):
                                   require_words=FESTIVE_WORDS,
                                   accept=lambda p: stock.festive_score(p) >= stock.FESTIVE_MIN)
     assert [g.provider_id for g in got] == ["v1"]   # ışıksız yol (v2) ve Noel kelimesi olmayan (v3) elendi
+
+
+def test_same_shoot_first_and_similar_look_order(tmp_path):
+    from app import stock
+    vids = [{"id": 10, "user": {"id": "a"}}, {"id": 5000, "user": {"id": "b"}}, {"id": 5100, "user": {"id": "b"}},
+            {"id": 5150, "user": {"id": "b"}}, {"id": 90000, "user": {"id": "c"}}]
+    assert [v["id"] for v in stock._shoot_first(vids)][:3] == [5000, 5100, 5150]   # aynı çekim önce
+    items = [_clip(tmp_path, "dark", "0x101030"), _clip(tmp_path, "bright", "0xf0f0f0"),
+             _clip(tmp_path, "dark2", "0x151535")]
+    assert [i.provider_id for i in stock.order_by_look(items)] == ["dark", "dark2", "bright"]

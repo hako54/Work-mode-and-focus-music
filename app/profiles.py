@@ -46,7 +46,8 @@ SETTING_HELP: dict[str, str] = {
     "thumb_style": "Kapak: people (çift/kadın fotoğrafı, 3 aday) | scene (videodan kare)",
     "scene_loop": "Tek sahne döngüsü: auto (göl/gece gibi sahnelerde ileri-geri, yağmur/kar/şöminede aynı mekândan "
                   "2-3 çekim) | pingpong | sequence | loop",
-    "xmas_visual": "Noel görüntüsü: real (gerçek karlı Alp/Hallstatt sokakları) | painting (tablo + kar + pırıltı)",
+    "xmas_visual": "Noel görüntüsü: street (süslü evler, karlı sokaklar) | room (şömineli süslü oda, dışarıda kar) | "
+                   "both (sırayla) | painting (tablo + kar)",
     "rain_volume": "Yağmurlu temalarda yağmur sesi seviyesi (0-100, 0 = kapalı)",
     "long_focus_titles": "Uzun videolarda odak başlıkları: Work Mode On, Deep Focus, Concentration (1/0)",
     "long_focus_series": "Odak başlığı alacak seriler (virgülle; romance,jazz,relax,sleep)",
@@ -186,7 +187,7 @@ songs or copyrighted works. Do not add hashtags; they are appended separately.""
         "publish_roll": "1",          # 08:00 geçtiyse ertesi sabah 08:00'e zamanla
         "thumb_style": "people",      # kapak: people (temaya uygun çift/kadın fotoğrafı) | scene (videodan kare)
         "scene_loop": "auto",         # tek sahne döngüsü: auto | pingpong (ileri-geri) | sequence (çoklu çekim) | loop
-        "xmas_visual": "real",        # Noel: real = gerçek Alp/Hallstatt sokak çekimleri | painting = tablo + kar
+        "xmas_visual": "both",        # Noel: street (süslü evler, karlı sokak) | room (şömineli süslü oda) | both | painting
         "rain_volume": "15",          # yağmurlu temalarda (yağmur, yağmurlu bar) müziğin altında hafif yağmur sesi
         "long_focus_titles": "1",     # uzun videolar: Work Mode On / Deep Focus / Concentration başlıkları
         "long_focus_series": "romance,jazz,relax",   # uyku serisi hariç (uyku müziğine 'work mode' yanıltıcı olur)

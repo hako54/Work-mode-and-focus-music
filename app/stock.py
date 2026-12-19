@@ -206,16 +206,22 @@ def festive_score(path: Path) -> float:
         # küçük peri ışıkları da sayılsın: sıcak (kırmızı > mavi), parlak ve çevresinden belirgin noktalar
         warm = (a[..., 0] > 0.62) & (a[..., 0] >= a[..., 2] + 0.08) & (lum > 0.45)
         night = 1.0 if lum.mean() < 0.42 else 0.3      # akşam/gece çekimi tercih
+        green = (a[..., 1] > a[..., 0] + 0.05) & (a[..., 1] > a[..., 2] + 0.03) & (lum > 0.2)
+        if green.mean() > SUMMER_GREEN:                # yemyeşil yapraklar/çimen: yaz çekimi, Noel'e uymaz
+            vals.append(0.0)
+            continue
         vals.append(float(warm.mean()) * night)
     return sorted(vals)[len(vals) // 2] if vals else 0.0
 
 
+SUMMER_GREEN = 0.12  # karenin %12'sinden fazlası canlı yeşilse yaz çekimi sayılır
 FESTIVE_MIN = 0.003   # karenin en az ~%0,3'ü sıcak ışık (süs ışıkları, aydınlık pencereler)
 
 
 def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng: random.Random,
                       n: int = 3, require_words: tuple[str, ...] = (),
-                      accept=None, max_downloads: int | None = None) -> list[StockItem]:
+                      accept=None, max_downloads: int | None = None, exclude_words: tuple[str, ...] = (),
+                      same_shoot: bool = False) -> list[StockItem]:
     """Aynı temadan farklı çekimler, en fazla n video. Her aramadan en fazla birkaç klip alınır ki
     sahneler çeşitlensin; aramalar biterse ikinci turda kalanlardan tamamlanır.
 
@@ -236,12 +242,15 @@ def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng:
             continue
         vids = [v for v in res.get("videos", []) if v.get("duration", 0) >= 12 and f"v{v['id']}" not in used
                 and _calm(v) and (not require_words
-                                  or any(w in str(v.get("url", "")).lower() for w in require_words))]
+                                  or any(w in str(v.get("url", "")).lower() for w in require_words))
+                and not any(w in str(v.get("url", "")).lower() for w in exclude_words)]
         vids = rng.sample(vids[:12], min(12, len(vids)))
         pools.append(vids[:per_query])
         leftovers += vids[per_query:]
     # aramalar arasında sırayla (çift sahnesi, mekân, çift, mekân…), sonra kalanlar
     order = [pool[i] for i in range(per_query) for pool in pools if i < len(pool)] + leftovers
+    if same_shoot:  # devamlılık: önce aynı çekimcinin aynı gün çektiği klipler (aynı yer, aynı hava, aynı ışık)
+        order = _shoot_first(order)
     seen: set[int] = set()
     downloads = 0
     limit = max_downloads or n * 3
@@ -266,6 +275,53 @@ def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng:
             path.unlink(missing_ok=True)
             continue
         out.append(StockItem(pid, "video", path, slow_factor(f)))
+    return out
+
+
+def _shoot_first(vids: list[dict]) -> list[dict]:
+    """Klipleri çekim gruplarına ayır (aynı çekimci + yakın yükleme kimliği); büyük gruplar önce."""
+    by_user: dict[object, list[dict]] = {}
+    for v in vids:
+        by_user.setdefault((v.get("user") or {}).get("id", f"anon{v.get('id')}"), []).append(v)
+    clusters: list[list[dict]] = []
+    for group in by_user.values():
+        group = sorted({v["id"]: v for v in group}.values(), key=lambda v: v["id"])
+        cur = [group[0]]
+        for v in group[1:]:
+            if v["id"] - cur[-1]["id"] <= SAME_SHOOT_GAP:
+                cur.append(v)
+            else:
+                clusters.append(cur)
+                cur = [v]
+        clusters.append(cur)
+    clusters.sort(key=len, reverse=True)
+    return [v for c in clusters for v in c]
+
+
+def _look(path: Path) -> tuple[float, float, float]:
+    """Klibin ortasındaki karenin ortalama rengi (r, g, b) — benzer görünenleri art arda dizmek için."""
+    import numpy as np
+    total = media.duration(path)
+    proc = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{total / 2:.2f}", "-i", str(path), "-frames:v", "1",
+                           "-vf", "scale=64:36", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True)
+    if proc.returncode != 0 or len(proc.stdout) < 64 * 36 * 3:
+        return (0.0, 0.0, 0.0)
+    a = np.frombuffer(proc.stdout[:64 * 36 * 3], np.uint8).reshape(-1, 3).astype(np.float32) / 255
+    return tuple(float(x) for x in a.mean(axis=0))
+
+
+def order_by_look(items: list[StockItem]) -> list[StockItem]:
+    """Renk ve parlaklığı birbirine en yakın çekimleri art arda diz: geçişler göze 'devam' gibi gelsin."""
+    if len(items) < 3:
+        return items
+    looks = {it.provider_id: _look(it.path) for it in items}
+    rest = list(items)
+    out = [rest.pop(0)]
+    while rest:
+        last = looks[out[-1].provider_id]
+        nxt = min(rest, key=lambda it: sum((a - b) ** 2 for a, b in zip(looks[it.provider_id], last)))
+        rest.remove(nxt)
+        out.append(nxt)
     return out
 
 
