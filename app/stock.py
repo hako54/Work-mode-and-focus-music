@@ -214,6 +214,26 @@ def festive_score(path: Path) -> float:
     return sorted(vals)[len(vals) // 2] if vals else 0.0
 
 
+def fire_fill(path: Path) -> float:
+    """Karede alev/kor rengi oranı (3 karenin ortancası): yakın plan, ekranı dolduran şömine ateşi yüksek alır."""
+    import numpy as np
+    total = media.duration(path)
+    vals = []
+    for frac in (0.2, 0.5, 0.8):
+        proc = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{total * frac:.2f}", "-i", str(path), "-frames:v", "1",
+                               "-vf", "scale=320:180", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True)
+        if proc.returncode != 0 or len(proc.stdout) < 320 * 180 * 3:
+            continue
+        a = np.frombuffer(proc.stdout[:320 * 180 * 3], np.uint8).reshape(180, 320, 3).astype(np.float32) / 255
+        r, g, b = a[..., 0], a[..., 1], a[..., 2]
+        fire = (r > 0.45) & (r > g + 0.06) & (g >= b - 0.02) & ((r + g + b) / 3 > 0.22)
+        vals.append(float(fire.mean()))
+    return sorted(vals)[len(vals) // 2] if vals else 0.0
+
+
+FIRE_FILL_MIN = 0.28   # karenin en az ~%28'i alev/kor: yakın plan şömine
+
+
 SUMMER_GREEN = 0.12  # karenin %12'sinden fazlası canlı yeşilse yaz çekimi sayılır
 FESTIVE_MIN = 0.003   # karenin en az ~%0,3'ü sıcak ışık (süs ışıkları, aydınlık pencereler)
 

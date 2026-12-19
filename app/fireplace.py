@@ -185,6 +185,33 @@ def loop_for(bg: Background, size: tuple[int, int]) -> Path:
     return out
 
 
+FIRE_GRADE = ("eq=saturation=1.22:contrast=1.07:gamma=0.97,"
+              "colorbalance=rs=0.04:gs=0.0:bs=-0.05:rm=0.04:bm=-0.04:rh=0.02:bh=-0.03,"
+              "unsharp=5:5:0.6:5:5:0.0,vignette=PI/6")
+FIRE_MAXRATE = ["-maxrate", "2400k", "-bufsize", "4800k"]
+
+
+def enhanced_fire_loop(src: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
+    """Gerçek şömine çekiminden dikişsiz, iyileştirilmiş döngü: sıcak ve canlı renk, hafif keskinlik ve vinyet,
+    kamera sabit (önbellekli)."""
+    w, h = size
+    out = cache_dir() / f"firehd_{_key(src, w, h, 'v1')}.mp4"
+    if out.exists():
+        os.utime(out)
+        return out
+    base = out.with_name(out.stem + ".base.mp4")
+    try:
+        seamless_video_loop(src, base, size, max_seconds=40, xfade=2.0)
+        tmp = out.with_name(out.stem + ".part.mp4")
+        media.run(["ffmpeg", "-y", "-i", str(base), "-vf", f"{FIRE_GRADE},format=yuv420p", "-an", "-c:v", "libx264",
+                   "-preset", "slow", "-crf", "21", *FIRE_MAXRATE, "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p",
+                   str(tmp)])
+        tmp.replace(out)
+    finally:
+        base.unlink(missing_ok=True)
+    return out
+
+
 def preview_of(bg: Background, seconds: float = 20.0) -> Path:
     """Arka plan döngüsünün Telegram için küçük önizlemesi (sessiz)."""
     loop = loop_for(bg, (1920, 1080))
@@ -664,7 +691,8 @@ def _transition(a_loop: Path, b_loop: Path, out: Path, x: float = ROTATE_XFADE) 
 
 
 def rotation_playlist(order: list[Background], total_sec: float, seg_range: tuple[float, float],
-                      rng: random.Random, workdir: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
+                      rng: random.Random, workdir: Path, size: tuple[int, int] = (1920, 1080),
+                      loops: list[Path] | None = None) -> Path:
     """Arka planları seg_range (sn) aralığında değiştiren concat listesi; her değişimde yumuşak geçiş.
 
     Her arka plan kendi döngüsünün tam katı kadar oynar (sonu = başı), geçiş de sonraki arka planın
@@ -672,7 +700,7 @@ def rotation_playlist(order: list[Background], total_sec: float, seg_range: tupl
     """
     workdir.mkdir(parents=True, exist_ok=True)
     # Not: parçalar MP4 olarak birleştirilir; MPEG-TS ile concat ffmpeg 7.0'da çöküyor.
-    loops = [loop_for(b, size) for b in order]
+    loops = loops or [loop_for(b, size) for b in order]   # hazır döngüler verilirse yeniden kodlanmaz
     lens = [media.duration(lp) for lp in loops]
     lines: list[str] = []
     t, i = 0.0, 0

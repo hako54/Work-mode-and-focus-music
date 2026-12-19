@@ -98,6 +98,8 @@ class Database:
                 c.execute("ALTER TABLE videos ADD COLUMN source TEXT")
             if "series" not in vcols:  # romance | jazz | sleep | relax
                 c.execute("ALTER TABLE videos ADD COLUMN series TEXT")
+            if "ai_free" not in vcols:  # 1 = yapay zeka içeriği yok (ör. yalnız gerçek şömine görüntüsü + sesi)
+                c.execute("ALTER TABLE videos ADD COLUMN ai_free INTEGER")
             if "ref_video_id" not in vcols:  # /devam: hangi videonun devamı (açıklamalar birbirine link verir)
                 c.execute("ALTER TABLE videos ADD COLUMN ref_video_id INTEGER")
             if "series" not in {r[1] for r in c.execute("PRAGMA table_info(tracks)")}:

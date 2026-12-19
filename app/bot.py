@@ -54,6 +54,7 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
+/somine [muzik] [dk] – 2-3 saatlik yakın plan şömine videosu (gerçek ateş + çıtırtı) · /somine ornek
 /noel sokak | oda – 1) süslü evler, karlı sokaklar  2) şömineli süslü oda, dışarıda kar
 /noel ornek [oda|sokak] – iki seçeneğin örnek videoları
 /tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
@@ -131,7 +132,7 @@ class Bot:
             "demo": self.cmd_generate, "mix": self.cmd_demo, "parcalar": self.cmd_tracks, "temalar": self.cmd_themes,
             "kullanilan": self.cmd_used, "dinle": self.cmd_listen, "seriler": self.cmd_series,
             "video": self.cmd_video_link, "yogun": self.cmd_boost,
-            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "yagmursesi": self.cmd_rain_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "tablo": self.cmd_painting, "noel": self.cmd_christmas, "devam": self.cmd_continuation,
+            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "yagmursesi": self.cmd_rain_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "somine": self.cmd_fireplace, "tablo": self.cmd_painting, "noel": self.cmd_christmas, "devam": self.cmd_continuation,
         }
         for name, fn in cmds.items():
             self.app.add_handler(CommandHandler(name, fn, filters=admin))
@@ -182,6 +183,8 @@ class Bot:
         self.schedule_jobs()
         await self._start_web()
         asyncio.create_task(self._announce_paintings())
+        if self.db.get_setting("fire_hd_samples") != "1":
+            asyncio.create_task(self._send_fire_samples(first_time=True))
         if self.db.get_setting("xmas_samples_v2") != "1":
             asyncio.create_task(self._send_christmas_samples(first_time=True))
         await self.notify(f"🤖 Bot başladı ({profiles.current().key} · {html.escape(profiles.channel_name())}). " + ("(DRY_RUN: YouTube'a yükleme yapılmayacak)" if CONFIG.dry_run else "")
@@ -557,6 +560,55 @@ class Bot:
                 log.exception("Noel videosu hatası")
                 await self.notify(f"⚠️ Noel videosu üretilemedi:\n<code>{html.escape(str(e)[:800])}</code>")
         asyncio.create_task(run())
+
+    async def cmd_fireplace(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """/somine [muzik] [dk]: 2-3 saatlik yakın plan şömine videosu · /somine ornek: örnekler."""
+        args = [a.lower() for a in (ctx.args or [])]
+        if args and args[0] in ("ornek", "örnek", "sample"):
+            asyncio.create_task(self._send_fire_samples())
+            return
+        music = any(a in ("muzik", "müzik", "music", "muzikli", "müzikli") for a in args)
+        nums = [int(a) for a in args if a.isdigit()]
+        minutes = max(30, min(240, nums[0])) if nums else None
+        await update.message.reply_text(
+            "🔥 Şömine videosu hazırlanıyor: yakın plan gerçek ateş çekimleri (iyileştirilmiş), gerçek çıtırtı sesi"
+            + (", altında yumuşak müzik" if music else ", müziksiz") + ". 20-60 dk sürebilir.")
+
+        async def run() -> None:
+            try:
+                vid = await self.run_heavy("şömine videosu", lambda progress: self.pipe.create_fireplace_long(
+                    progress, with_music=music, minutes=minutes))
+                await self.send_card(vid)
+            except Exception as e:  # noqa: BLE001
+                log.exception("Şömine videosu hatası")
+                await self.notify(f"⚠️ Şömine videosu üretilemedi:\n<code>{html.escape(str(e)[:800])}</code>")
+        asyncio.create_task(run())
+
+    async def _send_fire_samples(self, first_time: bool = False) -> None:
+        if first_time:
+            await asyncio.sleep(90)
+        if not stock.available():
+            return
+        try:
+            await self.notify("🔥 Yakın plan şömine örnekleri hazırlanıyor (gerçek çekim + gerçek çıtırtı, "
+                              "renk ve keskinlik iyileştirilmiş)…")
+            dest = fireplace.cache_dir() / "fire_samples"
+            files = await self.run_heavy("şömine örnekleri", lambda progress: self.pipe.fire_samples(dest))
+            if not files:
+                await self.notify("😕 Uygun yakın plan şömine çekimi bulunamadı; tekrar: /somine ornek")
+                return
+            for k, f in enumerate(files, 1):
+                for uid in CONFIG.admin_ids:
+                    with open(f, "rb") as fh:
+                        await self.app.bot.send_video(uid, fh, caption=f"🔥 Şömine örneği {k}",
+                                                      read_timeout=120, write_timeout=120)
+                f.unlink(missing_ok=True)
+            self.db.set_setting("fire_hd_samples", "1")
+            await self.notify("2-3 saatlik video: /somine (müziksiz, sadece ateş) · /somine muzik (altında yumuşak "
+                              "müzik) · süre: /somine 150")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Şömine örnekleri gönderilemedi: %s", e)
+            await self.notify(f"⚠️ Şömine örnekleri hazırlanamadı: {html.escape(str(e)[:300])}")
 
     async def cmd_similar(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """/benzer <YouTube linki | #numara | başlıktan kelime>: beğenilen videonun benzeri (yeni parça)."""

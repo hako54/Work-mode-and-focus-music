@@ -228,7 +228,8 @@ def _series_hint(series_key: str) -> str:
             f"Good 'Perfect for' ideas: {', '.join(ser.perfect_for)}\n")
 
 
-def full_description(body: str, tracklist: str = "", extra_links: str = "", hashtags: str = "") -> str:
+def full_description(body: str, tracklist: str = "", extra_links: str = "", hashtags: str = "",
+                     ai_music: bool = True) -> str:
     parts = [body.strip()]
     if tracklist:
         parts.append("Tracklist:\n" + tracklist)
@@ -236,6 +237,7 @@ def full_description(body: str, tracklist: str = "", extra_links: str = "", hash
         parts.append(extra_links)
     if profiles.subscribe_url():
         parts.append(f"🔔 Subscribe to {profiles.channel_name()}: {profiles.subscribe_url()}")
-    parts.append("Music is composed with AI tools and curated by the channel.")
+    if ai_music:
+        parts.append("Music is composed with AI tools and curated by the channel.")
     parts.append(hashtags or profiles.current().hashtags)
     return "\n\n".join(parts)[:4900]

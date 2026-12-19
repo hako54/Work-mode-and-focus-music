@@ -156,7 +156,7 @@ def test_upload_is_never_repeated_after_playlist_error(tmp_path, monkeypatch):
     uploads = []
 
     class FakeYT:
-        def upload(self, path, title, desc, tags, when):
+        def upload(self, path, title, desc, tags, when, **k):
             uploads.append(title)
             return f"yt{len(uploads)}"
         def set_thumbnail(self, yid, path):

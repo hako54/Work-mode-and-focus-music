@@ -564,6 +564,141 @@ class Pipeline:
             raw.unlink(missing_ok=True)
             shutil.rmtree(dest / "dl", ignore_errors=True)
 
+    FIRE_QUERIES = ("fireplace close up", "burning logs fireplace", "fireplace fire burning", "log fire close up",
+                    "fireplace flames", "wood burning fireplace")
+    FIRE_REQUIRE = ("fire", "flame", "log", "burn", "ember")
+    FIRE_EXCLUDE = ("candle", "wildfire", "forest-fire", "house-fire", "bonfire", "campfire", "beach", "match",
+                    "lighter", "torch", "grill", "barbecue", "bbq", "fire-truck", "firefighter", "explosion", "stove-top")
+    FIRE_SEG_SEC = (1800, 2700)   # ateş çekimleri 30-45 dk'da bir yumuşak geçişle değişir
+
+    def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None) -> list[Path]:
+        """Yakın plan, ekranı dolduran gerçek şömine çekimleri -> iyileştirilmiş dikişsiz döngüler."""
+        rng = rng or random.Random()
+        used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
+        items = stock.fetch_scene_clips(self.FIRE_QUERIES, dest / "dl", used, rng, n=n,
+                                        require_words=self.FIRE_REQUIRE, exclude_words=self.FIRE_EXCLUDE,
+                                        accept=lambda p: stock.fire_fill(p) >= stock.FIRE_FILL_MIN,
+                                        max_downloads=n * 4)
+        loops = []
+        try:
+            for it in items:
+                try:
+                    loops.append(fireplace.enhanced_fire_loop(it.path))
+                except media.MediaError as e:
+                    log.warning("Ateş döngüsü yapılamadı (%s): %s", it.provider_id, e)
+            with self.db.tx() as c:
+                for it in items:
+                    c.execute("INSERT OR IGNORE INTO stock_used(provider_id, theme, used_at) VALUES (?, ?, ?)",
+                              (it.provider_id, "fireplace_hd", iso(utcnow())))
+        finally:
+            shutil.rmtree(dest / "dl", ignore_errors=True)
+        return loops
+
+    def create_fireplace_long(self, progress: Progress = _noop, with_music: bool = False,
+                              minutes: int | None = None) -> int:
+        """2-3 saatlik yakın plan şömine videosu: gerçek ateş çekimleri (iyileştirilmiş) + gerçek çıtırtı sesi;
+        with_music: altına yumuşak müzik (Noel/kış/şömine havasında kütüphane parçaları)."""
+        rng = random.Random()
+        lo = (minutes or self.db.get_int("fire_long_min_min")) * 60
+        hi = (minutes or self.db.get_int("fire_long_max_min")) * 60
+        self.housekeeping()
+        rate = 2.4e6 / 8 * 1.1 + self.AUDIO_BYTES_PER_SEC
+        fit = int((self.free_bytes() - 2 * self.SAFETY_BYTES) / rate * 0.9)
+        if fit < 45 * 60:
+            self.ensure_space(int(45 * 60 * rate + self.SAFETY_BYTES), "şömine videosu", progress)
+        target = min(rng.randint(min(lo, hi), hi), fit)
+        video_id = self.db.add_video(kind="compilation", style_key="fireside_love_ballad", status="building",
+                                     series="romance", source="manual", ai_free=0 if with_music else 1)
+        d = self._dir(f"video_{video_id}")
+        try:
+            progress("🔥 Yakın plan şömine çekimleri seçiliyor ve iyileştiriliyor (renk, keskinlik, dikişsiz döngü)")
+            loops = self.fire_clips(d, n=3, rng=rng)
+            if not loops:   # Pexels'te uygun çekim yoksa kendi şömine videoların
+                own = [b for b in fireplace.backgrounds() if b.kind == "video"]
+                loops = [fireplace.enhanced_fire_loop(b.path) for b in own[:3]]
+            if not loops:
+                raise ValueError("Uygun şömine çekimi bulunamadı (Pexels anahtarı ya da kendi şömine videon gerekli).")
+            fire = fireplace.ambience_bed()
+            mix = d / "mix.mp3"
+            tracklist = ""
+            if with_music:
+                x = float(self.db.get_setting("mix_crossfade_sec") or 6)
+                rows = [r for r in self.db.query("SELECT * FROM tracks WHERE audio_path IS NOT NULL")
+                        if Path(r["audio_path"]).exists() and (r["theme"] or "") in
+                        ("fireplace", "winter", "christmas", "candlelight", "autumn", "cafe")]
+                rows.sort(key=lambda r: -r["id"])
+                if len(rows) < 2:
+                    raise ValueError("Şömine havasında yeterli parça yok; müziksiz deneyin: /somine")
+                chosen, _ = self._sequence(rows[:20], target, x, rng, key="duration_sec")
+                progress(f"🎚 {len(set(r['id'] for r in chosen))} parça + gerçek ateş çıtırtısı birleştiriliyor")
+                starts = media.crossfade_concat([Path(r["audio_path"]) for r in chosen], mix,
+                                                xfade=x, bed=fire, bed_volume=0.45)
+                with self.db.tx() as c:
+                    for pos, (r, s0) in enumerate(zip(chosen, starts)):
+                        c.execute("INSERT INTO compilation_tracks(video_id, track_id, position, start_sec) "
+                                  "VALUES (?, ?, ?, ?)", (video_id, r["id"], pos, s0))
+                tracklist, _ = self._compilation_tracklist(video_id)
+            else:
+                progress(f"🔥 {media.fmt_long(target)} gerçek ateş çıtırtısı hazırlanıyor")
+                fade = 8
+                media.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(fire), "-t", f"{target:.0f}",
+                           "-af", f"afade=t=in:d={fade},afade=t=out:st={target - fade:.0f}:d={fade},"
+                                  "loudnorm=I=-18:TP=-1.5:LRA=7", "-ac", "2", "-ar", "44100", "-b:a", "160k",
+                           str(mix)])
+            total = media.duration(mix)
+            progress(f"🎬 {len(loops)} ateş çekimi 30-45 dk'da bir değişecek şekilde birleştiriliyor")
+            work = d / "rotation"
+            try:
+                order = [fireplace.Background("video", lp) for lp in loops]
+                playlist = fireplace.rotation_playlist(order, total, self.FIRE_SEG_SEC, rng, work, loops=loops)
+                out = media.mux_concat(playlist, mix, d / "video.mp4")
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            fireplace.still_frame(fireplace.Background("video", loops[0]), d / "image.png")
+            length = media.fmt_long(total)
+            if with_music:
+                title = metadata.shorten(f"Cozy Fireplace & Soft Piano 🔥 {length} | Crackling Fire with Relaxing "
+                                         "Music for Sleep, Study & Focus", 100)
+            else:
+                title = metadata.shorten(f"Cozy Fireplace 🔥 {length} of Crackling Fire Sounds | Relaxing Fireplace "
+                                         "Ambience for Sleep, Study & Focus", 100)
+            body = (f"{length} of a warm, crackling wood fire, close up — real fireplace footage and real fire "
+                    "sounds" + (", with soft relaxing music" if with_music else ", no music") + ".\n\n"
+                    "✨ Perfect for:\n• Deep sleep & insomnia relief\n• Studying, reading & deep work\n"
+                    "• Cozy winter evenings\n• Relaxing after a long day\n• Meditation & stress relief\n"
+                    "• A warm background for your home\n\nDim the lights, get cozy and let the fire crackle. 🔥\n\n"
+                    + stock.credits_line())
+            desc = metadata.full_description(body, tracklist, ai_music=with_music,
+                                             hashtags="#Fireplace #CracklingFire #FireplaceSounds #CozyFireplace "
+                                                      "#RelaxingSounds #SleepSounds #FireplaceAmbience")
+            tags = ["fireplace", "crackling fire", "fireplace sounds", "cozy fireplace", "fireplace ambience",
+                    "fire sounds for sleep", "relaxing fireplace", "burning logs", "fireplace 3 hours", "asmr fire"]
+            self.db.update_video(video_id, title=title, description=desc, tags=tags,
+                                 thumbnail_text="COZY FIREPLACE")
+            preview = media.make_preview(mix, d / "preview.mp3", max_seconds=600)
+            thumb = self._thumb_candidates(video_id, d / "image.png", "COZY FIREPLACE", length.upper(), ())
+            self.db.update_video(video_id, video_path=str(out), preview_path=str(preview), thumb_path=str(thumb),
+                                 status="pending")
+        except Exception as e:
+            self.db.update_video(video_id, status="failed", error=str(e)[:1000])
+            self.housekeeping()
+            raise
+        return video_id
+
+    def fire_samples(self, dest: Path, n: int = 3) -> list[Path]:
+        """Telegram için örnek: iyileştirilmiş ateş döngülerinden 20 sn'lik, gerçek çıtırtı sesli önizlemeler."""
+        dest.mkdir(parents=True, exist_ok=True)
+        loops = self.fire_clips(dest, n=n)
+        bed = fireplace.ambience_bed()
+        out = []
+        for k, lp in enumerate(loops, 1):
+            f = dest / f"fire_sample_{k}.mp4"
+            media.run(["ffmpeg", "-y", "-i", str(lp), "-stream_loop", "-1", "-i", str(bed), "-t", "20",
+                       "-map", "0:v", "-map", "1:a", "-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast",
+                       "-crf", "24", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(f)])
+            out.append(f)
+        return out
+
     def _continuation_visuals(self, video_id: int, theme: Theme, ser, rng: random.Random) -> Path:
         """12 farklı çekim (insanlı olanlar hep aynı kişiler), 25'er sn: ~5 dk'lık döngü; bit hızı 2 Mbps."""
         d = self._dir(f"video_{video_id}")
@@ -1888,7 +2023,9 @@ class Pipeline:
                     yid = found   # önceki denemede yüklenmiş ama kaydedilememiş: tekrar yükleme
                     log.info("#%s zaten kanalda (%s), yeniden yüklenmedi", row["id"], yid)
                 else:
-                    yid = yt.upload(Path(row["video_path"]), row["title"], description, tags_of(row), when)
+                    ai_free = bool(row["ai_free"]) if "ai_free" in row.keys() else False
+                    yid = yt.upload(Path(row["video_path"]), row["title"], description, tags_of(row), when,
+                                    synthetic=not ai_free)
                 # yükleme bitti: kimliği hemen kaydet ki kapak/playlist hatası tekrar yüklemeye yol açmasın
                 self.db.update_video(row["id"], youtube_id=yid, status="scheduled" if when else "published",
                                      publish_at=iso(when or utcnow()), error=None)

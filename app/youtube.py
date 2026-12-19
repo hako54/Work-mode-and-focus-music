@@ -133,11 +133,13 @@ class YouTube:
         self.api = build("youtube", "v3", credentials=creds, cache_discovery=False)
 
     def upload(self, video: Path, title: str, description: str, tags: list[str],
-               publish_at: datetime | None) -> str:
-        """publish_at verilirse 'private + publishAt' ile zamanlanır, yoksa hemen yayınlanır."""
+               publish_at: datetime | None, synthetic: bool = True) -> str:
+        """publish_at verilirse 'private + publishAt' ile zamanlanır, yoksa hemen yayınlanır.
+
+        synthetic: videoda yapay zeka ile üretilmiş içerik (müzik) var mı — YouTube beyanı buna göre."""
         status: dict = {
             "selfDeclaredMadeForKids": False,
-            "containsSyntheticMedia": True,  # YouTube'un yapay zeka içerik beyanı
+            "containsSyntheticMedia": synthetic,  # YouTube'un yapay zeka içerik beyanı
             "embeddable": True,
         }
         if publish_at:
