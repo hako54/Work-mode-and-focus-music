@@ -18,7 +18,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import fireplace, firesound, media, metadata, paintings, profiles, stock, youtube
+from . import fireplace, firesound, media, metadata, paintings, profiles, rainsound, stock, youtube
 from .config import CONFIG
 from .db import Database, parse_iso, utcnow
 from .media import fmt_ts
@@ -76,6 +76,7 @@ Bota video/fotoğraf gönder (en fazla 20 MB)
 /youtube – YouTube bağlantısı düştüyse yeniden bağla
 /kopyalar – kanalda iki kez yüklenen videoları bul ve sil
 /hepsiniyukle – onay bekleyen tüm videoları yükle (cevap verilmezse 6 saat sonra kendiliğinden yüklenir)
+/yagmursesi – kullanılan yağmur sesini dinlet · /yagmursesi ara – gerçek kayıtları dinle, seç
 /atessesi – kullanılan ateş sesini dinlet · /atessesi ara – gerçek kayıtları dinle, seç · /atessesi sifirla
    Kendi ateş sesinizi kullanmak için bota ses dosyası gönderin (en az 15 sn)
 
@@ -130,7 +131,7 @@ class Bot:
             "demo": self.cmd_generate, "mix": self.cmd_demo, "parcalar": self.cmd_tracks, "temalar": self.cmd_themes,
             "kullanilan": self.cmd_used, "dinle": self.cmd_listen, "seriler": self.cmd_series,
             "video": self.cmd_video_link, "yogun": self.cmd_boost,
-            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "tablo": self.cmd_painting, "noel": self.cmd_christmas, "devam": self.cmd_continuation,
+            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "yagmursesi": self.cmd_rain_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "tablo": self.cmd_painting, "noel": self.cmd_christmas, "devam": self.cmd_continuation,
         }
         for name, fn in cmds.items():
             self.app.add_handler(CommandHandler(name, fn, filters=admin))
@@ -658,6 +659,14 @@ class Bot:
             n = await asyncio.to_thread(self.pipe.delete_uploads, ids)
             await q.message.reply_text(f"🗑 {n}/{len(ids)} kopya video silindi.")
             return
+        if action == "rs":  # yağmur sesi adayı seçimi: rs:<n>
+            try:
+                await asyncio.to_thread(rainsound.choose, int(raw))
+                await q.answer("Yağmur sesi seçildi")
+                await q.message.reply_text(f"✅ {raw}. yağmur sesi seçildi; yağmurlu videolarda bu kullanılacak.")
+            except Exception as e:  # noqa: BLE001
+                await q.answer(str(e)[:150], show_alert=True)
+            return
         if action == "fs":  # ateş sesi adayı seçimi: fs:<n>
             try:
                 await asyncio.to_thread(firesound.choose, int(raw))
@@ -1097,6 +1106,18 @@ class Bot:
     async def on_fire_sound(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """Gönderilen ses dosyası: tüm videolarda kullanılacak ateş sesi olur."""
         msg = update.message
+        if any(w in (msg.caption or "").lower() for w in ("yağmur", "yagmur", "rain")):
+            f = msg.audio or msg.voice or msg.document
+            tmp = fireplace.cache_dir() / f"rainup_{f.file_unique_id}.bin"
+            try:
+                await (await f.get_file()).download_to_drive(tmp)
+                await asyncio.to_thread(rainsound.save_upload, tmp)
+                await msg.reply_text("🌧 Bundan sonra yağmurlu videolarda bu yağmur sesi kullanılacak.")
+            except Exception as e:  # noqa: BLE001
+                await msg.reply_text(f"⚠️ Yağmur sesi kullanılamadı: {str(e)[:300]}")
+            finally:
+                tmp.unlink(missing_ok=True)
+            return
         f = msg.audio or msg.voice or msg.document
         if (f.file_size or 0) > 20 * 1024 * 1024:
             await msg.reply_text("⚠️ Telegram botları 20 MB'tan büyük dosyayı indiremez.")
@@ -1238,6 +1259,41 @@ class Bot:
             log.info("OAuth sayfası %s portunda (%s)", port, youtube.web_redirect() or "alan adı yok")
         except OSError as e:
             log.warning("Web sunucusu açılamadı: %s", e)
+
+    async def cmd_rain_sound(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """/yagmursesi: kullanılan yağmur sesini dinlet · ara: gerçek kayıtları dinle, seç · sifirla"""
+        arg = (ctx.args[0].lower() if ctx.args else "")
+        if arg in ("sifirla", "sıfırla", "reset"):
+            rainsound.reset()
+            await update.message.reply_text("🔄 Yağmur sesi sıfırlandı; gerçek kayıt yeniden aranacak.")
+        if arg in ("ara", "bul", "alternatif"):
+            await update.message.reply_text("🔎 Gerçek yağmur kayıtları aranıyor (Freesound + Pexels); her biri "
+                                            "'gerçek, düzgün yağmur' ölçüsüyle sınanıyor. 2-4 dk…")
+            cands = await self.run_heavy("yağmur sesi adayları", lambda progress: rainsound.find_candidates())
+            if not cands:
+                await update.message.reply_text("😕 Uygun kayıt bulunamadı. Kendi yağmur kaydınızı bota "
+                                                "'yağmur' açıklamasıyla ses dosyası olarak gönderebilirsiniz.")
+                return
+            for n, c in enumerate(cands, 1):
+                prev = Path(c["path"]).with_suffix(".preview.mp3")
+                await asyncio.to_thread(media.run, ["ffmpeg", "-y", "-i", c["path"], "-t", "30", "-c:a", "libmp3lame",
+                                                    "-b:a", "128k", str(prev)])
+                with open(prev, "rb") as fh:
+                    await update.message.reply_audio(
+                        fh, title=f"Yağmur sesi {n}", caption=f"🌧 {n}. {c['title']}\n{c['source']}",
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"✅ {n}. sesi kullan",
+                                                                                 callback_data=f"rs:{n}")]]))
+                prev.unlink(missing_ok=True)
+            return
+        bed = await self.run_heavy("yağmur sesi", lambda progress: fireplace.rain_bed())
+        prev = bed.with_name("preview_" + bed.stem + ".mp3")
+        await asyncio.to_thread(media.run, ["ffmpeg", "-y", "-i", str(bed), "-t", "30", "-c:a", "libmp3lame",
+                                            "-b:a", "128k", str(prev)])
+        with open(prev, "rb") as fh:
+            await update.message.reply_audio(fh, title="Yağmur sesi",
+                                             caption=f"🌧 Kullanılan: {rainsound.source_label()}\n"
+                                                     "Başka seçenekler: /yagmursesi ara")
+        prev.unlink(missing_ok=True)
 
     async def cmd_fire_sound(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """/atessesi: şu anki ateş sesini dinlet · /atessesi ara: gerçek kayıt adaylarını dinle, seç ·

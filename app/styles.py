@@ -243,9 +243,9 @@ ROMANTIC_STYLES: tuple[Style, ...] = (
         key="rainy_romance_piano",
         label="Rainy Romance Piano",
         thumb_word="RAINY LOVE",
-        base="soft melancholic romantic piano instrumental with gentle distant rain ambience, slow and warm",
-        instruments=("soft piano with light distant rain", "felt piano with soft rain and warm pad",
-                     "piano with gentle rain and low strings"),
+        base="soft melancholic romantic piano instrumental for a rainy night, slow and warm",
+        instruments=("soft piano with warm low strings", "felt piano with a warm pad",
+                     "piano with gentle cello and low strings"),
         moods=("melancholic but loving", "cozy and tender", "missing you", "quiet rainy night romance"),
         bpm=(50, 62),
         energy=1,
@@ -344,9 +344,9 @@ ROMANTIC_STYLES: tuple[Style, ...] = (
         label="Rainy Night Jazz",
         thumb_word="RAINY JAZZ",
         base="slow cozy jazz ballad instrumental for a rainy night, soft piano, warm upright bass, gentle brushes, "
-             "mellow saxophone and distant soft rain",
-        instruments=("soft piano and saxophone with rain", "jazz piano trio with gentle rain ambience",
-                     "mellow jazz guitar and piano with rain"),
+             "mellow saxophone",
+        instruments=("soft piano and saxophone", "jazz piano trio with brushes",
+                     "mellow jazz guitar and piano"),
         moods=("melancholic and cozy", "quiet rainy night", "warm and intimate"),
         bpm=(62, 76),
         energy=2,
@@ -383,10 +383,9 @@ ROMANTIC_STYLES: tuple[Style, ...] = (
         key="sleep_piano_rain",
         label="Sleep Piano & Rain",
         thumb_word="SLEEP & RAIN",
-        base="very slow soothing sleep piano instrumental with soft rain sounds, warm pads and gentle cello, "
-             "no percussion",
-        instruments=("soft felt piano with rain and pads", "piano and cello with gentle rain",
-                     "sparse piano with warm strings and rain"),
+        base="very slow soothing sleep piano instrumental, warm pads and gentle cello, no percussion",
+        instruments=("soft felt piano with pads", "piano and cello",
+                     "sparse piano with warm strings"),
         moods=("drowsy and peaceful", "cozy rainy night", "quiet and comforting"),
         bpm=(44, 58),
         energy=1,
@@ -466,7 +465,8 @@ def build_music_prompt(style: Style, rng: random.Random | None = None, theme=Non
         + (f"Inspired by {theme.music_hint}. " if theme else "") +
         f"Mood: {rng.choice(style.moods)}. {bpm} BPM, in {rng.choice(KEYS)}. "
         f"{purpose or profiles.current().music_purpose} "
-        "No vocals, no lyrics. Clean, warm, professional mix."
+        "No vocals, no lyrics. Pure instruments only: absolutely no rain, thunder, fire crackle, wind, water, birds "
+        "or any ambience / nature sound effects in the music. Clean, warm, professional mix."
     )
 
 

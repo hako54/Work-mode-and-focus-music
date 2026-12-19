@@ -46,6 +46,7 @@ SETTING_HELP: dict[str, str] = {
     "thumb_style": "Kapak: people (çift/kadın fotoğrafı, 3 aday) | scene (videodan kare)",
     "scene_loop": "Tek sahne döngüsü: auto (göl/gece gibi sahnelerde ileri-geri, yağmur/kar/şöminede aynı mekândan "
                   "2-3 çekim) | pingpong | sequence | loop",
+    "compilation_new_tracks": "Uzun videoda farklı parça yetmezse üretilecek yeni parça sayısı (kredi varsa; 0=hiç)",
     "xmas_visual": "Noel görüntüsü: street (süslü evler, karlı sokaklar) | room (şömineli süslü oda, dışarıda kar) | "
                    "both (sırayla) | painting (tablo + kar)",
     "rain_volume": "Yağmurlu temalarda yağmur sesi seviyesi (0-100, 0 = kapalı)",
@@ -187,6 +188,7 @@ songs or copyrighted works. Do not add hashtags; they are appended separately.""
         "publish_roll": "1",          # 08:00 geçtiyse ertesi sabah 08:00'e zamanla
         "thumb_style": "people",      # kapak: people (temaya uygun çift/kadın fotoğrafı) | scene (videodan kare)
         "scene_loop": "auto",         # tek sahne döngüsü: auto | pingpong (ileri-geri) | sequence (çoklu çekim) | loop
+        "compilation_new_tracks": "4",  # uzun videoda parça yetmezse (kredi varsa) tekrar yerine bu kadar yeni parça
         "xmas_visual": "both",        # Noel: street (süslü evler, karlı sokak) | room (şömineli süslü oda) | both | painting
         "rain_volume": "15",          # yağmurlu temalarda (yağmur, yağmurlu bar) müziğin altında hafif yağmur sesi
         "long_focus_titles": "1",     # uzun videolar: Work Mode On / Deep Focus / Concentration başlıkları

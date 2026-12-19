@@ -21,6 +21,7 @@ from .themes import EN_LABEL, NOT_WINTER, SCENES, XMAS_LABEL, XMAS_REQUIRE, XMAS
 
 log = logging.getLogger(__name__)
 MIX_XFADE = 6.0          # uzun mixte parçalar arası crossfade (sn)
+RAIN_STYLES = {"rainy_jazz_night", "rainy_romance_piano", "sleep_piano_rain"}   # müzikte yağmur yok; gerçek kayıt eklenir
 PAINTING_THEMES = {"christmas"}   # tablo kütüphanesi varsa bu temada önce tablo sahnesi
 LONG_KINDS = ("compilation", "mix")  # çok parçalı, compilation_tracks kullanan türler
 Progress = Callable[[str], None]
@@ -330,13 +331,7 @@ class Pipeline:
         if hi < 30 * 60:
             self.ensure_space(int(30 * 60 * rate + self.SAFETY_BYTES), "devam videosu", progress)
         target = rng.randint(min(lo, hi), hi)
-        chosen, total = [], 0.0
-        while total < target:
-            for r in base:
-                if total >= target:
-                    break
-                chosen.append(r)
-                total += (r["duration_sec"] or 0) - x
+        chosen, total = self._sequence(base, target, x, rng, key="duration_sec")
         video_id = self.db.add_video(kind="compilation", style_key=st["style_key"], status="building",
                                      series=ser.key, ref_video_id=src["id"], source="manual")
         d = self._dir(f"video_{video_id}")
@@ -410,7 +405,7 @@ class Pipeline:
             progress(f"🎵 {i + 1}/{new_tracks}. Noel parçası üretiliyor ({style.label}, ~{dur // 60} dk)")
             tid = self.db.add_track(style_key=style.key, theme="christmas", series=ser.key, exclusive=1,
                                     prompt=build_music_prompt(style, rng, theme=theme, purpose=ser.purpose),
-                                    name=metadata.random_track_name(rng))
+                                    name=self.unique_track_name(rng))
             self._make_track_audio(tid, dur)
         x = float(self.db.get_setting("mix_crossfade_sec") or 6)
         views = {r["track_id"]: r["views"] or 0 for r in self.db.query(
@@ -431,13 +426,7 @@ class Pipeline:
         if hi < 30 * 60:
             self.ensure_space(int(30 * 60 * rate + self.SAFETY_BYTES), "Noel videosu", progress)
         target = rng.randint(min(self.CONT_MIN_MIN * 60, hi), hi)
-        chosen, total = [], 0.0
-        while total < target:
-            for r in base:
-                if total >= target:
-                    break
-                chosen.append(r)
-                total += (r["duration_sec"] or 0) - x
+        chosen, total = self._sequence(base, target, x, rng, key="duration_sec")
         lead = series_mod.of_style(base[0]["style_key"]) if not base[0]["series"] else series_mod.get(base[0]["series"])
         video_id = self.db.add_video(kind="compilation", style_key=base[0]["style_key"], status="building",
                                      series=lead.key, source="manual")
@@ -948,7 +937,9 @@ class Pipeline:
         out = self._dir(f"video_{video_id}") / "audio.mp3"
         soft = self.db.get_setting("soft_master") == "1"
         rain_vol = int(self.db.get_setting("rain_volume") or 0)
-        if theme is not None and theme.key in fireplace.RAIN_THEMES and rain_vol > 0 and not self._background(video_id):
+        style_key = self.db.video(video_id)["style_key"] or ""
+        rainy = (theme is not None and theme.key in fireplace.RAIN_THEMES) or style_key in RAIN_STYLES
+        if rainy and rain_vol > 0 and not self._background(video_id):
             return media.add_bed(track_audio, fireplace.rain_bed(), out, rain_vol / 100, soft=soft)
         fire_scene = theme is not None and theme.key == "fireplace"   # stok şömine sahnesinde de ateş sesi
         if not (self._background(video_id) or fire_scene) or self._fire_volume() <= 0:
@@ -965,7 +956,7 @@ class Pipeline:
                                  extra=(f"Theme of this track: {EN_LABEL[theme.key]}." if theme else ""),
                                  theme_label=EN_LABEL[theme.key] if theme else "",
                                  theme_key=theme.key if theme else "", series_key=ser.key if ser else "")
-        self.db.update_track(t["id"], name=meta.track_name)
+        self.db.update_track(t["id"], name=self.unique_track_name(random.Random(), meta.track_name))
         credits = stock.credits_line() if self._collage(video_id) else ""
         self.db.update_video(video_id, title=meta.title,
                              description=metadata.full_description(meta.description, extra_links=credits,
@@ -1230,16 +1221,11 @@ class Pipeline:
             lo = min(min_sec, max_range)
             hi = max(lo, max_range)
             target = rng.randint(lo, hi)
-            base = list(chosen)
-            if len(base) > 2 and base[0]["id"] == base[-1]["id"]:
-                base = base[1:] + base[:1]
-            while total < target:
-                for c in base:
-                    if total >= target:
-                        break
-                    chosen.append(dict(c))
-                    total += c["duration"] - x
-            progress(f"🔁 {len(base)} parça tekrarlanarak {media.fmt_long(total)} derleme hazırlanıyor (kredisiz)")
+            base = self._widen_pool(list(chosen), comp_series, target, x, progress, rng)
+            chosen, total = self._sequence(base, target, x, rng, key="duration")
+            plays = len(chosen) / max(1, len(base))
+            progress(f"🎵 {len(base)} farklı parça, {media.fmt_long(total)}"
+                     + (" (her parça en fazla 2 kez, farklı sırayla)" if plays > 1 else " (hiç tekrar yok)"))
         elif total < min_sec:  # yeterli parça yoksa en başarılı stilde ek "exclusive" parça üret
             perf = self.style_performance()
             style = STYLE_BY_KEY[max(perf, key=perf.get)] if perf else rng.choice(active_styles())
@@ -1387,6 +1373,90 @@ class Pipeline:
             f"(Railway diski 5 GB). " + (f"Onay bekleyen videolar yer tutuyor: {pend}. Yükleyin (/onayla) ya da "
                                          "reddedin (/reddet), sonra tekrar deneyin." if pend else
                                          "/ayar compilation_max_min ile süreyi kısaltın."))
+
+    MAX_PLAYS = 2          # uzun videoda bir parça en fazla 2 kez çalar (ikinci turda farklı sırayla)
+
+    def _sequence(self, base: list, target: float, x: float, rng: random.Random, key: str = "duration"):
+        """Hedef süreye kadar parça dizisi: önce hepsi bir kez; yetmezse karışık sırayla bir tur daha (en fazla
+        MAX_PLAYS). Yine yetmezse video kısalır — aynı parçaların 3. kez dönmesindense daha kısa ve temiz video."""
+        chosen, total = [], 0.0
+        order = list(base)
+        for play in range(self.MAX_PLAYS):
+            if play:
+                order = rng.sample(base, len(base))
+                if len(order) > 1 and order[0]["id"] == chosen[-1]["id"]:
+                    order = order[1:] + order[:1]      # tur başında aynı parça art arda gelmesin
+            for r in order:
+                if total >= target:
+                    return chosen, total
+                chosen.append(dict(r) if not isinstance(r, dict) else r)
+                total += (r[key] or 0) - x
+        return chosen, total
+
+    def _widen_pool(self, base: list[dict], series_key: str | None, target: float, x: float,
+                    progress: Progress, rng: random.Random) -> list[dict]:
+        """Az parça varsa: aynı serinin kütüphanedeki diğer parçalarını ekle; hâlâ azsa (kredi varsa) yeni parça üret."""
+        have = {b["id"] for b in base}
+        total = sum(b["duration"] - x for b in base)
+        if series_key and total < target:
+            for r in self.db.query("SELECT * FROM tracks WHERE audio_path IS NOT NULL ORDER BY id DESC"):
+                if r["id"] in have or not Path(r["audio_path"]).exists():
+                    continue
+                if (r["series"] or series_mod.of_style(r["style_key"]).key) != series_key:
+                    continue
+                base.append({"id": r["id"], "style_key": r["style_key"], "name": r["name"], "duration": r["duration_sec"],
+                             "audio_path": r["audio_path"], "score": 0.0, "fresh": False, "used": False})
+                have.add(r["id"])
+                total += (r["duration_sec"] or 0) - x
+                if total >= target:
+                    break
+        want = int(self.db.get_setting("compilation_new_tracks") or 0)
+        if series_key and total < target * 0.75 and want > 0 and self._credits_ok(want):
+            ser = series_mod.get(series_key)
+            for i in range(want):
+                style = STYLE_BY_KEY[ser.styles[i % len(ser.styles)]]
+                theme = THEME_BY_KEY.get(ser.themes[rng.randrange(len(ser.themes))])
+                dur = rng.randint(self.db.get_int("daily_min_sec"), self.db.get_int("daily_max_sec"))
+                progress(f"🎵 Tekrar olmasın diye yeni parça {i + 1}/{want} üretiliyor ({style.label})")
+                tid = self.db.add_track(style_key=style.key, theme=theme.key if theme else None, series=ser.key,
+                                        exclusive=1, prompt=build_music_prompt(style, rng, theme=theme,
+                                                                               purpose=ser.purpose),
+                                        name=self.unique_track_name(rng))
+                self._make_track_audio(tid, dur)
+                t = self.db.track(tid)
+                base.append({"id": tid, "style_key": style.key, "name": t["name"], "duration": t["duration_sec"],
+                             "audio_path": t["audio_path"], "score": 0.0, "fresh": True, "used": False})
+        return self._flow(base) if len(base) > 2 else base
+
+    def _credits_ok(self, n_tracks: int) -> bool:
+        """ElevenLabs'te n yeni parça için yeterli kredi var mı (yedek eşiğin üstünde)."""
+        if not CONFIG.elevenlabs_api_key or CONFIG.dry_run:
+            return False
+        try:
+            import requests
+            r = requests.get("https://api.elevenlabs.io/v1/user/subscription",
+                             headers={"xi-api-key": CONFIG.elevenlabs_api_key}, timeout=15)
+            r.raise_for_status()
+            d = r.json()
+            left = int(d.get("character_limit", 0)) - int(d.get("character_count", 0))
+        except Exception as e:  # noqa: BLE001
+            log.warning("ElevenLabs kredisi okunamadı: %s", e)
+            return False
+        return left >= int(self.db.get_setting("credit_reserve") or 0) + 6000 * n_tracks
+
+    def unique_track_name(self, rng: random.Random, proposed: str | None = None) -> str:
+        """Parça adları birbirine benzemesin: aynı ad ya da son 40 parçadaki bir ilk kelimeyle başlayan ad olmaz."""
+        recent = [r["name"] for r in self.db.query(
+            "SELECT name FROM tracks WHERE name IS NOT NULL ORDER BY id DESC LIMIT 40") if r["name"]]
+        firsts = {n.split()[0].lower() for n in recent if n.split()}
+        taken = set(recent)
+        if proposed and proposed not in taken and proposed.split() and proposed.split()[0].lower() not in firsts:
+            return proposed
+        for _ in range(60):
+            name = metadata.random_track_name(rng, taken)
+            if name.split()[0].lower() not in firsts:
+                return name
+        return metadata.random_track_name(rng, taken)
 
     def fireplace_on(self) -> bool:
         return self.db.get_setting("fireplace") == "1" and bool(fireplace.backgrounds())

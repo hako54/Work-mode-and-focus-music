@@ -421,8 +421,21 @@ RAIN_THEMES = frozenset({"rain", "rainy_bar"})
 
 
 def rain_bed() -> Path:
-    """Yağmurlu temalar için dikişsiz yağmur sesi (önbellekli): ElevenLabs ses efekti, yoksa sentez."""
-    out = cache_dir() / "rain_bed_v1.m4a"
+    """Yağmurlu temalar için dikişsiz GERÇEK yağmur sesi (önbellekli); bulunamazsa ElevenLabs efekti, en son sentez."""
+    from . import rainsound
+    if rainsound.user_rain().exists():        # 1) Telegram'dan seçilen / yüklenen gerçek kayıt
+        return rainsound.user_rain()
+    auto = cache_dir() / f"{rainsound.AUTO_CACHE}.m4a"
+    if auto.exists():                          # 2) otomatik seçilen gerçek kayıt (Freesound / Pexels)
+        return auto
+    if not CONFIG.dry_run:
+        try:
+            got = rainsound.auto_best(auto)
+            if got:
+                return got
+        except Exception as e:  # noqa: BLE001
+            log.warning("Gerçek yağmur sesi bulunamadı: %s", e)
+    out = cache_dir() / "rain_bed_v1.m4a"     # 3) ElevenLabs efekti, 4) sentez
     if out.exists():
         return out
     if CONFIG.elevenlabs_api_key and not CONFIG.dry_run:
