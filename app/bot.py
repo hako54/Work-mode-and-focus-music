@@ -54,7 +54,7 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
-/somine [muzik] [dk] – 2-3 saatlik yakın plan şömine videosu (gerçek ateş + çıtırtı) · /somine ornek
+/somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
 /noel sokak | oda – 1) süslü evler, karlı sokaklar  2) şömineli süslü oda, dışarıda kar
 /noel ornek [oda|sokak] – iki seçeneğin örnek videoları
 /tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
@@ -183,7 +183,7 @@ class Bot:
         self.schedule_jobs()
         await self._start_web()
         asyncio.create_task(self._announce_paintings())
-        if self.db.get_setting("fire_hd_samples") != "1":
+        if self.db.get_setting("fire_hd_samples") != "2":
             asyncio.create_task(self._send_fire_samples(first_time=True))
         if self.db.get_setting("xmas_samples_v2") != "1":
             asyncio.create_task(self._send_christmas_samples(first_time=True))
@@ -571,7 +571,7 @@ class Bot:
         nums = [int(a) for a in args if a.isdigit()]
         minutes = max(30, min(240, nums[0])) if nums else None
         await update.message.reply_text(
-            "🔥 Şömine videosu hazırlanıyor: yakın plan gerçek ateş çekimleri (iyileştirilmiş), gerçek çıtırtı sesi"
+            "🔥 Şömine videosu hazırlanıyor: şöminenin kendisi görünen doğal gerçek çekimler, gerçek çıtırtı sesi"
             + (", altında yumuşak müzik" if music else ", müziksiz") + ". 20-60 dk sürebilir.")
 
         async def run() -> None:
@@ -590,8 +590,8 @@ class Bot:
         if not stock.available():
             return
         try:
-            await self.notify("🔥 Yakın plan şömine örnekleri hazırlanıyor (gerçek çekim + gerçek çıtırtı, "
-                              "renk ve keskinlik iyileştirilmiş)…")
+            await self.notify("🔥 Yeni şömine örnekleri hazırlanıyor: şöminenin kendisi görünen, doğal renkli gerçek "
+                              "çekimler + gerçek çıtırtı…")
             dest = fireplace.cache_dir() / "fire_samples"
             files = await self.run_heavy("şömine örnekleri", lambda progress: self.pipe.fire_samples(dest))
             if not files:
@@ -603,7 +603,7 @@ class Bot:
                         await self.app.bot.send_video(uid, fh, caption=f"🔥 Şömine örneği {k}",
                                                       read_timeout=120, write_timeout=120)
                 f.unlink(missing_ok=True)
-            self.db.set_setting("fire_hd_samples", "1")
+            self.db.set_setting("fire_hd_samples", "2")
             await self.notify("2-3 saatlik video: /somine (müziksiz, sadece ateş) · /somine muzik (altında yumuşak "
                               "müzik) · süre: /somine 150")
         except Exception as e:  # noqa: BLE001

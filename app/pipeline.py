@@ -564,20 +564,22 @@ class Pipeline:
             raw.unlink(missing_ok=True)
             shutil.rmtree(dest / "dl", ignore_errors=True)
 
-    FIRE_QUERIES = ("fireplace close up", "burning logs fireplace", "fireplace fire burning", "log fire close up",
-                    "fireplace flames", "wood burning fireplace")
-    FIRE_REQUIRE = ("fire", "flame", "log", "burn", "ember")
+    FIRE_QUERIES = ("stone fireplace burning", "brick fireplace fire", "fireplace in living room",
+                    "cozy fireplace room", "fireplace mantel fire", "rustic fireplace burning wood")
+    FIRE_REQUIRE = ("fireplace", "hearth", "chimney", "mantel")   # şöminenin kendisi olmalı, yalnız ateş değil
     FIRE_EXCLUDE = ("candle", "wildfire", "forest-fire", "house-fire", "bonfire", "campfire", "beach", "match",
-                    "lighter", "torch", "grill", "barbecue", "bbq", "fire-truck", "firefighter", "explosion", "stove-top")
+                    "lighter", "torch", "grill", "barbecue", "bbq", "fire-truck", "firefighter", "explosion",
+                    "stove-top", "close-up", "closeup", "macro", "detail", "flames-only", "animation", "cgi",
+                    "screen", "tv", "digital", "3d", "render")
     FIRE_SEG_SEC = (1800, 2700)   # ateş çekimleri 30-45 dk'da bir yumuşak geçişle değişir
 
     def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None) -> list[Path]:
-        """Yakın plan, ekranı dolduran gerçek şömine çekimleri -> iyileştirilmiş dikişsiz döngüler."""
+        """Şöminenin kendisi görünen (gövde, çerçeve, çevre), doğal gerçek çekimler -> dikişsiz döngüler."""
         rng = rng or random.Random()
         used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
         items = stock.fetch_scene_clips(self.FIRE_QUERIES, dest / "dl", used, rng, n=n,
                                         require_words=self.FIRE_REQUIRE, exclude_words=self.FIRE_EXCLUDE,
-                                        accept=lambda p: stock.fire_fill(p) >= stock.FIRE_FILL_MIN,
+                                        accept=stock.fireplace_framing,
                                         max_downloads=n * 4)
         loops = []
         try:
@@ -611,7 +613,7 @@ class Pipeline:
                                      series="romance", source="manual", ai_free=0 if with_music else 1)
         d = self._dir(f"video_{video_id}")
         try:
-            progress("🔥 Yakın plan şömine çekimleri seçiliyor ve iyileştiriliyor (renk, keskinlik, dikişsiz döngü)")
+            progress("🔥 Gerçek şömine çekimleri seçiliyor (şöminenin kendisi görünen, doğal renkli)")
             loops = self.fire_clips(d, n=3, rng=rng)
             if not loops:   # Pexels'te uygun çekim yoksa kendi şömine videoların
                 own = [b for b in fireplace.backgrounds() if b.kind == "video"]
@@ -662,7 +664,7 @@ class Pipeline:
             else:
                 title = metadata.shorten(f"Cozy Fireplace 🔥 {length} of Crackling Fire Sounds | Relaxing Fireplace "
                                          "Ambience for Sleep, Study & Focus", 100)
-            body = (f"{length} of a warm, crackling wood fire, close up — real fireplace footage and real fire "
+            body = (f"{length} of a warm, crackling wood fire in a real fireplace — real footage and real fire "
                     "sounds" + (", with soft relaxing music" if with_music else ", no music") + ".\n\n"
                     "✨ Perfect for:\n• Deep sleep & insomnia relief\n• Studying, reading & deep work\n"
                     "• Cozy winter evenings\n• Relaxing after a long day\n• Meditation & stress relief\n"

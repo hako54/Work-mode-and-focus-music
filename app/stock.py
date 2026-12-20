@@ -231,7 +231,14 @@ def fire_fill(path: Path) -> float:
     return sorted(vals)[len(vals) // 2] if vals else 0.0
 
 
-FIRE_FILL_MIN = 0.28   # karenin en az ~%28'i alev/kor: yakın plan şömine
+# Şöminenin kendisi görünsün: ateş karenin bir kısmı (çerçeve, taş/tuğla, oda da görünür), tamamı değil.
+FIRE_FILL_MIN = 0.04   # ateş belirgin olsun (karenin en az ~%4'ü)
+FIRE_FILL_MAX = 0.30   # ama ekranı kaplamasın (yakın plan "sadece alev" çekimleri elenir)
+
+
+def fireplace_framing(path: Path) -> bool:
+    """Ateş görünür ama kareyi doldurmuyor: şömine gövdesi ve çevresi de kadrajda."""
+    return FIRE_FILL_MIN <= fire_fill(path) <= FIRE_FILL_MAX
 
 
 SUMMER_GREEN = 0.12  # karenin %12'sinden fazlası canlı yeşilse yaz çekimi sayılır

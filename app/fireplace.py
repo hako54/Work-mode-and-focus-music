@@ -185,17 +185,14 @@ def loop_for(bg: Background, size: tuple[int, int]) -> Path:
     return out
 
 
-FIRE_GRADE = ("eq=saturation=1.22:contrast=1.07:gamma=0.97,"
-              "colorbalance=rs=0.04:gs=0.0:bs=-0.05:rm=0.04:bm=-0.04:rh=0.02:bh=-0.03,"
-              "unsharp=5:5:0.6:5:5:0.0,vignette=PI/6")
+FIRE_GRADE = "eq=saturation=1.02"   # doğal kalsın: renk/keskinlik/vinyet oynaması yok
 FIRE_MAXRATE = ["-maxrate", "2400k", "-bufsize", "4800k"]
 
 
 def enhanced_fire_loop(src: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
-    """Gerçek şömine çekiminden dikişsiz, iyileştirilmiş döngü: sıcak ve canlı renk, hafif keskinlik ve vinyet,
-    kamera sabit (önbellekli)."""
+    """Gerçek şömine çekiminden dikişsiz döngü: doğal renkler, kamera sabit, normal hız (önbellekli)."""
     w, h = size
-    out = cache_dir() / f"firehd_{_key(src, w, h, 'v1')}.mp4"
+    out = cache_dir() / f"firehd_{_key(src, w, h, 'v2')}.mp4"
     if out.exists():
         os.utime(out)
         return out
