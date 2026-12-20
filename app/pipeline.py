@@ -573,19 +573,21 @@ class Pipeline:
                     "screen", "tv", "digital", "3d", "render")
     FIRE_SEG_SEC = (1800, 2700)   # ateş çekimleri 30-45 dk'da bir yumuşak geçişle değişir
 
-    def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None) -> list[Path]:
-        """Şöminenin kendisi görünen (gövde, çerçeve, çevre), doğal gerçek çekimler -> dikişsiz döngüler."""
+    def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None) -> list[dict]:
+        """Şöminenin kendisi görünen, ateşi gerçekten yanan doğal çekimler -> dikişsiz döngüler.
+
+        Kendi çıtırtı sesi olanlar öne (ses görüntüyle birebir uyumlu). Döner: [{loop, own_audio, pid}]."""
         rng = rng or random.Random()
         used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
         items = stock.fetch_scene_clips(self.FIRE_QUERIES, dest / "dl", used, rng, n=n,
                                         require_words=self.FIRE_REQUIRE, exclude_words=self.FIRE_EXCLUDE,
-                                        accept=stock.fireplace_framing,
-                                        max_downloads=n * 4)
-        loops = []
+                                        accept=stock.fireplace_framing, max_downloads=n * 5)
+        out = []
         try:
             for it in items:
                 try:
-                    loops.append(fireplace.enhanced_fire_loop(it.path))
+                    loop, own = fireplace.fire_av_loop(it.path)
+                    out.append({"loop": loop, "own_audio": own, "pid": it.provider_id})
                 except media.MediaError as e:
                     log.warning("Ateş döngüsü yapılamadı (%s): %s", it.provider_id, e)
             with self.db.tx() as c:
@@ -594,7 +596,27 @@ class Pipeline:
                               (it.provider_id, "fireplace_hd", iso(utcnow())))
         finally:
             shutil.rmtree(dest / "dl", ignore_errors=True)
-        return loops
+        out.sort(key=lambda c: not c["own_audio"])
+        return out
+
+    def chosen_fireplace(self) -> dict | None:
+        """/somine ornek'te seçilen şömine (varsa)."""
+        raw = self.db.get_setting("fire_hd_choice")
+        if raw and Path(raw).exists():
+            return {"loop": Path(raw), "own_audio": bool(int(self.db.get_setting("fire_hd_choice_audio") or 0)),
+                    "pid": "chosen"}
+        return None
+
+    def choose_fireplace(self, k: int) -> Path:
+        src = fireplace.cache_dir() / "fire_pick" / f"cand_{k}.mp4"
+        if not src.exists():
+            raise ValueError("Bu örnek artık yok; /somine ornek ile yeniden isteyin")
+        dst = fireplace.cache_dir() / "fire_chosen.mp4"
+        shutil.copyfile(src, dst)
+        own = (fireplace.cache_dir() / "fire_pick" / f"cand_{k}.own").exists()
+        self.db.set_setting("fire_hd_choice", str(dst))
+        self.db.set_setting("fire_hd_choice_audio", "1" if own else "0")
+        return dst
 
     def create_fireplace_long(self, progress: Progress = _noop, with_music: bool = False,
                               minutes: int | None = None) -> int:
@@ -613,14 +635,24 @@ class Pipeline:
                                      series="romance", source="manual", ai_free=0 if with_music else 1)
         d = self._dir(f"video_{video_id}")
         try:
-            progress("🔥 Gerçek şömine çekimleri seçiliyor (şöminenin kendisi görünen, doğal renkli)")
-            loops = self.fire_clips(d, n=3, rng=rng)
-            if not loops:   # Pexels'te uygun çekim yoksa kendi şömine videoların
-                own = [b for b in fireplace.backgrounds() if b.kind == "video"]
-                loops = [fireplace.enhanced_fire_loop(b.path) for b in own[:3]]
-            if not loops:
-                raise ValueError("Uygun şömine çekimi bulunamadı (Pexels anahtarı ya da kendi şömine videon gerekli).")
-            fire = fireplace.ambience_bed()
+            scene = self.chosen_fireplace()
+            if scene is None:
+                progress("🔥 Gerçek şömine çekimi seçiliyor (şöminenin kendisi görünen, ateşi yanan, doğal renkli)")
+                found = self.fire_clips(d, n=3, rng=rng)
+                if not found:   # Pexels'te uygun çekim yoksa kendi şömine videoların
+                    own_bg = [b for b in fireplace.backgrounds() if b.kind == "video"]
+                    found = [dict(zip(("loop", "own_audio"), fireplace.fire_av_loop(b.path)), pid=b.name)
+                             for b in own_bg[:1]]
+                if not found:
+                    raise ValueError("Uygun şömine çekimi bulunamadı (Pexels anahtarı ya da kendi şömine videon gerekli).")
+                scene = found[0]
+            loop, own_audio = scene["loop"], scene["own_audio"]
+            # ses: çekimin kendi çıtırtısı (görüntüyle senkron) ya da gerçek ateş kaydı
+            if own_audio:
+                fire = fireplace.loop_audio_exact(loop, d / "fire_bed.wav")
+            else:
+                fire = d / "fire_bed.m4a"
+                shutil.copyfile(fireplace.ambience_bed(), fire)
             mix = d / "mix.mp3"
             tracklist = ""
             if with_music:
@@ -632,7 +664,7 @@ class Pipeline:
                 if len(rows) < 2:
                     raise ValueError("Şömine havasında yeterli parça yok; müziksiz deneyin: /somine")
                 chosen, _ = self._sequence(rows[:20], target, x, rng, key="duration_sec")
-                progress(f"🎚 {len(set(r['id'] for r in chosen))} parça + gerçek ateş çıtırtısı birleştiriliyor")
+                progress(f"🎚 {len(set(r['id'] for r in chosen))} parça + ateş çıtırtısı birleştiriliyor")
                 starts = media.crossfade_concat([Path(r["audio_path"]) for r in chosen], mix,
                                                 xfade=x, bed=fire, bed_volume=0.45)
                 with self.db.tx() as c:
@@ -641,21 +673,17 @@ class Pipeline:
                                   "VALUES (?, ?, ?, ?)", (video_id, r["id"], pos, s0))
                 tracklist, _ = self._compilation_tracklist(video_id)
             else:
-                progress(f"🔥 {media.fmt_long(target)} gerçek ateş çıtırtısı hazırlanıyor")
+                progress(f"🔥 {media.fmt_long(target)} ateş çıtırtısı hazırlanıyor"
+                         + (" (çekimin kendi sesi, görüntüyle senkron)" if own_audio else ""))
                 fade = 8
                 media.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(fire), "-t", f"{target:.0f}",
                            "-af", f"afade=t=in:d={fade},afade=t=out:st={target - fade:.0f}:d={fade},"
                                   "loudnorm=I=-18:TP=-1.5:LRA=7", "-ac", "2", "-ar", "44100", "-b:a", "160k",
                            str(mix)])
             total = media.duration(mix)
-            progress(f"🎬 {len(loops)} ateş çekimi 30-45 dk'da bir değişecek şekilde birleştiriliyor")
-            work = d / "rotation"
-            try:
-                order = [fireplace.Background("video", lp) for lp in loops]
-                playlist = fireplace.rotation_playlist(order, total, self.FIRE_SEG_SEC, rng, work, loops=loops)
-                out = media.mux_concat(playlist, mix, d / "video.mp4")
-            finally:
-                shutil.rmtree(work, ignore_errors=True)
+            progress("🎬 Tek sahne, baştan sona aynı şömine (sabit kamera) birleştiriliyor")
+            out = media.mux(loop, mix, d / "video.mp4")   # ses ve görüntü aynı periyotla döner: senkron kalır
+            loops = [loop]
             fireplace.still_frame(fireplace.Background("video", loops[0]), d / "image.png")
             length = media.fmt_long(total)
             if with_music:
@@ -687,18 +715,31 @@ class Pipeline:
             raise
         return video_id
 
-    def fire_samples(self, dest: Path, n: int = 3) -> list[Path]:
-        """Telegram için örnek: iyileştirilmiş ateş döngülerinden 20 sn'lik, gerçek çıtırtı sesli önizlemeler."""
+    def fire_samples(self, dest: Path, n: int = 3) -> list[dict]:
+        """Telegram için örnekler (20 sn): her biri seçilebilir aday olarak saklanır (fire_pick/cand_k.mp4)."""
         dest.mkdir(parents=True, exist_ok=True)
-        loops = self.fire_clips(dest, n=n)
-        bed = fireplace.ambience_bed()
+        pick = fireplace.cache_dir() / "fire_pick"
+        shutil.rmtree(pick, ignore_errors=True)
+        pick.mkdir(parents=True)
+        found = self.fire_clips(dest, n=n)
+        bed = None
         out = []
-        for k, lp in enumerate(loops, 1):
+        for k, c in enumerate(found, 1):
+            shutil.copyfile(c["loop"], pick / f"cand_{k}.mp4")
+            if c["own_audio"]:
+                (pick / f"cand_{k}.own").touch()
             f = dest / f"fire_sample_{k}.mp4"
-            media.run(["ffmpeg", "-y", "-i", str(lp), "-stream_loop", "-1", "-i", str(bed), "-t", "20",
-                       "-map", "0:v", "-map", "1:a", "-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast",
-                       "-crf", "24", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(f)])
-            out.append(f)
+            if c["own_audio"]:
+                media.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(c["loop"]), "-t", "20", "-vf", "scale=-2:720",
+                           "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k",
+                           "-movflags", "+faststart", str(f)])
+            else:
+                bed = bed or fireplace.ambience_bed()
+                media.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(c["loop"]), "-stream_loop", "-1", "-i",
+                           str(bed), "-t", "20", "-map", "0:v", "-map", "1:a", "-vf", "scale=-2:720", "-c:v", "libx264",
+                           "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k", "-movflags",
+                           "+faststart", str(f)])
+            out.append({"file": f, "own_audio": c["own_audio"], "k": k})
         return out
 
     def _continuation_visuals(self, video_id: int, theme: Theme, ser, rng: random.Random) -> Path:

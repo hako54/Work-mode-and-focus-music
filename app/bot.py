@@ -183,7 +183,7 @@ class Bot:
         self.schedule_jobs()
         await self._start_web()
         asyncio.create_task(self._announce_paintings())
-        if self.db.get_setting("fire_hd_samples") != "2":
+        if self.db.get_setting("fire_hd_samples") != "3":
             asyncio.create_task(self._send_fire_samples(first_time=True))
         if self.db.get_setting("xmas_samples_v2") != "1":
             asyncio.create_task(self._send_christmas_samples(first_time=True))
@@ -567,6 +567,10 @@ class Bot:
         if args and args[0] in ("ornek", "örnek", "sample"):
             asyncio.create_task(self._send_fire_samples())
             return
+        if args and args[0] in ("sifirla", "sıfırla", "reset"):
+            self.db.set_setting("fire_hd_choice", "")
+            await update.message.reply_text("🔄 Seçili şömine kaldırıldı; bot her videoda en uygununu kendisi seçer.")
+            return
         music = any(a in ("muzik", "müzik", "music", "muzikli", "müzikli") for a in args)
         nums = [int(a) for a in args if a.isdigit()]
         minutes = max(30, min(240, nums[0])) if nums else None
@@ -590,22 +594,26 @@ class Bot:
         if not stock.available():
             return
         try:
-            await self.notify("🔥 Yeni şömine örnekleri hazırlanıyor: şöminenin kendisi görünen, doğal renkli gerçek "
-                              "çekimler + gerçek çıtırtı…")
+            await self.notify("🔥 Şömine örnekleri hazırlanıyor: şöminenin kendisi görünen, ateşi gerçekten yanan "
+                              "çekimler; mümkünse çekimin kendi çıtırtı sesiyle (görüntüyle birebir)…")
             dest = fireplace.cache_dir() / "fire_samples"
-            files = await self.run_heavy("şömine örnekleri", lambda progress: self.pipe.fire_samples(dest))
-            if not files:
-                await self.notify("😕 Uygun yakın plan şömine çekimi bulunamadı; tekrar: /somine ornek")
+            items = await self.run_heavy("şömine örnekleri", lambda progress: self.pipe.fire_samples(dest))
+            if not items:
+                await self.notify("😕 Uygun şömine çekimi bulunamadı; tekrar: /somine ornek")
                 return
-            for k, f in enumerate(files, 1):
+            for it in items:
+                k = it["k"]
+                cap = (f"🔥 Şömine {k} — " + ("çekimin kendi sesi (senkron)" if it["own_audio"]
+                                              else "eklenen gerçek çıtırtı sesi"))
+                kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"✅ Şömine {k}'i kullan", callback_data=f"fh:{k}")]])
                 for uid in CONFIG.admin_ids:
-                    with open(f, "rb") as fh:
-                        await self.app.bot.send_video(uid, fh, caption=f"🔥 Şömine örneği {k}",
+                    with open(it["file"], "rb") as fh:
+                        await self.app.bot.send_video(uid, fh, caption=cap, reply_markup=kb,
                                                       read_timeout=120, write_timeout=120)
-                f.unlink(missing_ok=True)
-            self.db.set_setting("fire_hd_samples", "2")
-            await self.notify("2-3 saatlik video: /somine (müziksiz, sadece ateş) · /somine muzik (altında yumuşak "
-                              "müzik) · süre: /somine 150")
+                it["file"].unlink(missing_ok=True)
+            self.db.set_setting("fire_hd_samples", "3")
+            await self.notify("Beğendiğiniz şömineyi düğmeyle seçin; 2-3 saatlik videonun tamamı o şömineyle "
+                              "olur: /somine (müziksiz) · /somine muzik · başka örnekler: /somine ornek")
         except Exception as e:  # noqa: BLE001
             log.warning("Şömine örnekleri gönderilemedi: %s", e)
             await self.notify(f"⚠️ Şömine örnekleri hazırlanamadı: {html.escape(str(e)[:300])}")
@@ -710,6 +718,15 @@ class Bot:
             await q.answer("Siliniyor…")
             n = await asyncio.to_thread(self.pipe.delete_uploads, ids)
             await q.message.reply_text(f"🗑 {n}/{len(ids)} kopya video silindi.")
+            return
+        if action == "fh":  # şömine sahnesi seçimi: fh:<k>
+            try:
+                await asyncio.to_thread(self.pipe.choose_fireplace, int(raw))
+                await q.answer("Şömine seçildi")
+                await q.message.reply_text(f"✅ Şömine {raw} seçildi. /somine ile 2-3 saatlik videosu hazırlanır "
+                                           "(seçimi kaldırmak: /somine sifirla).")
+            except Exception as e:  # noqa: BLE001
+                await q.answer(str(e)[:150], show_alert=True)
             return
         if action == "rs":  # yağmur sesi adayı seçimi: rs:<n>
             try:

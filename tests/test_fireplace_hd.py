@@ -33,11 +33,17 @@ def _clip(path: Path, color: str, secs: int = 8) -> Path:
     return path
 
 
-def _fireplace(path: Path) -> Path:
-    """Koyu taş şömine gövdesi, ortasında ateş (karenin ~%15'i)."""
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x3a3632:size=640x360:rate=30:duration=8",
-                    "-vf", "drawbox=x=220:y=170:w=200:h=110:color=0xff6a10:t=fill,noise=alls=15:allf=t",
-                    "-pix_fmt", "yuv420p", str(path)], check=True)
+def _fireplace(path: Path, audio: Path | None = None, burning: bool = True) -> Path:
+    """Koyu taş şömine gövdesi, ortasında titreyen ateş (karenin ~%15'i); istenirse çıtırtı sesiyle."""
+    fire = "color=c=0xff6a10:size=200x110:rate=30:duration=10" + (",noise=alls=90:allf=t" if burning else "")
+    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x3a3632:size=640x360:rate=30:duration=10",
+           "-f", "lavfi", "-i", fire]
+    if audio:
+        cmd += ["-i", str(audio)]
+    cmd += ["-filter_complex", "[0][1]overlay=220:170,format=yuv420p[v]", "-map", "[v]"]
+    if audio:
+        cmd += ["-map", "2:a", "-c:a", "aac", "-shortest"]
+    subprocess.run([*cmd, "-t", "10", str(path)], check=True)
     return path
 
 
@@ -45,6 +51,7 @@ def test_fireplace_must_be_visible_not_only_flames(tmp_path):
     assert stock.fireplace_framing(_fireplace(tmp_path / "fp.mp4"))                     # şömine + ateş: kabul
     assert not stock.fireplace_framing(_clip(tmp_path / "fire.mp4", "0xff6a10"))         # yalnız alev: elenir
     assert not stock.fireplace_framing(_clip(tmp_path / "room.mp4", "0x404050"))         # ateş yok: elenir
+    assert not stock.fireplace_framing(_fireplace(tmp_path / "cold.mp4", burning=False))  # turuncu ama yanmıyor
 
 
 def test_enhanced_fire_loop(tmp_path):
@@ -74,3 +81,24 @@ def test_long_fireplace_video(pipe, monkeypatch, tmp_path, music):
     assert media.duration(Path(v["video_path"])) >= 55
     assert bool(v["ai_free"]) is (not music)                           # müziksiz: yapay zeka içeriği yok
     assert ("Music is composed with AI" in v["description"]) is music
+
+
+def test_own_crackle_audio_stays_in_sync(pipe, monkeypatch, tmp_path):
+    from tests.test_fireplace import _crackle
+    clip = _fireplace(tmp_path / "own.mp4", audio=_crackle(tmp_path / "c.wav", seconds=12))
+    loop, own = fireplace.fire_av_loop(clip)
+    assert own                                                         # çekimin kendi çıtırtısı kullanılır
+    wav = fireplace.loop_audio_exact(loop, tmp_path / "a.wav")
+    vdur = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                 "stream=duration", "-of", "csv=p=0", str(loop)], capture_output=True,
+                                text=True).stdout)
+    assert abs(media.duration(wav) - vdur) < 0.002                     # saatlerce döngüde kayma olmaz
+
+    monkeypatch.setattr(stock, "fetch_scene_clips",
+                        lambda q, dest, used, rng, n=3, **k: [stock.StockItem("v9", "video", clip, 1.0)])
+    items = pipe.fire_samples(tmp_path / "s", n=1)
+    assert items and items[0]["own_audio"]
+    pipe.choose_fireplace(1)
+    assert pipe.chosen_fireplace()["own_audio"]
+    vid = pipe.create_fireplace_long(minutes=1)
+    assert media.duration(Path(pipe.db.video(vid)["video_path"])) >= 55

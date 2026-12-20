@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import logging
 import os
 import random
@@ -206,6 +207,68 @@ def enhanced_fire_loop(src: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
         tmp.replace(out)
     finally:
         base.unlink(missing_ok=True)
+    return out
+
+
+def has_crackle_audio(src: Path) -> bool:
+    """Çekimin kendi sesinde gerçek ateş çıtırtısı var mı (varsa görüntüyle birebir uyumlu ses o olur)."""
+    has_audio = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                                "-of", "csv=p=0", str(src)], capture_output=True, text=True)
+    if not has_audio.stdout.strip():
+        return False
+    return crackle_stats(src)[0] >= MIN_CRACKLES_PER_SEC
+
+
+def fire_av_loop(src: Path, size: tuple[int, int] = (1920, 1080), max_seconds: float = 40.0,
+                 xfade: float = 2.0) -> tuple[Path, bool]:
+    """Şömine çekiminden dikişsiz döngü; çekimin kendi çıtırtısı varsa ses de aynı şekilde döngülenir (senkron).
+
+    Döner: (döngü, kendi_sesi_var_mı). Doğal renkler, kamera sabit, normal hız (önbellekli)."""
+    w, h = size
+    own = has_crackle_audio(src)
+    out = cache_dir() / f"fireav_{_key(src, w, h, 'v3', 'a' if own else 'n')}.mp4"
+    if out.exists():
+        os.utime(out)
+        return out, own
+    fps = media.FPS
+    length = math.floor(min(max_seconds, media.duration(src)) * fps) / fps   # kare sınırına oturt: ses-görüntü
+    if length < 6:                                                          # uzunluğu birebir aynı olsun
+        raise media.MediaError("Çekim çok kısa")
+    x = round(min(xfade, length / 4) * fps) / fps
+    v = (f"[0:v]trim=0:{length:.3f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=increase,"
+         f"crop={w}:{h},fps={media.FPS},{FIRE_GRADE},format=yuv420p,split=3[a][b][c];"
+         f"[a]trim={x:.3f}:{length - x:.3f},setpts=PTS-STARTPTS,fps={media.FPS}[mid];"
+         f"[b]trim={length - x:.3f}:{length:.3f},setpts=PTS-STARTPTS,fps={media.FPS}[tail];"
+         f"[c]trim=0:{x:.3f},setpts=PTS-STARTPTS,fps={media.FPS}[head];"
+         f"[tail][head]xfade=transition=fade:duration={x:.3f}:offset=0[blend];[mid][blend]concat=n=2:v=1:a=0[vout]")
+    maps = ["-map", "[vout]"]
+    if own:   # ses de aynı noktalardan kesilip aynı süreyle bindirilir: görüntüyle tam aynı uzunlukta döngü
+        v += (f";[0:a]atrim=0:{length:.3f},asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,"
+              "asplit=3[aa][ab][ac];"
+              f"[aa]atrim={x:.3f}:{length - x:.3f},asetpts=PTS-STARTPTS[amid];"
+              f"[ab]atrim={length - x:.3f}:{length:.3f},asetpts=PTS-STARTPTS[atail];"
+              f"[ac]atrim=0:{x:.3f},asetpts=PTS-STARTPTS[ahead];"
+              f"[atail][ahead]acrossfade=d={x:.3f}:c1=qsin:c2=qsin[ablend];[amid][ablend]concat=n=2:v=0:a=1[aout]")
+        maps += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        maps += ["-an"]
+    tmp = out.with_name(out.stem + ".part.mp4")
+    try:
+        media.run(["ffmpeg", "-y", "-i", str(src), "-filter_complex", v, *maps, "-c:v", "libx264", "-preset", "slow",
+                   "-crf", "21", *FIRE_MAXRATE, "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p", str(tmp)])
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return out, own
+
+
+def loop_audio_exact(loop: Path, out: Path) -> Path:
+    """Döngünün kendi sesini, görüntü akışıyla AYNI uzunlukta wav olarak çıkar (saatlerce döngüde kayma olmasın)."""
+    vdur = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                 "stream=duration", "-of", "csv=p=0", str(loop)], capture_output=True,
+                                text=True).stdout.strip() or media.duration(loop))
+    media.run(["ffmpeg", "-y", "-i", str(loop), "-vn", "-af", f"apad,atrim=0:{vdur:.6f}", "-ar", "44100", "-ac", "2",
+               str(out)])
     return out
 
 

@@ -236,9 +236,37 @@ FIRE_FILL_MIN = 0.04   # ateş belirgin olsun (karenin en az ~%4'ü)
 FIRE_FILL_MAX = 0.30   # ama ekranı kaplamasın (yakın plan "sadece alev" çekimleri elenir)
 
 
+def fire_motion(path: Path) -> float:
+    """Gerçekten yanan ateş: parlak, sıcak renkli VE kıpırdayan piksellerin oranı (0,25 sn arayla iki kare).
+    Turuncu tuğla, lamba, ahşap gibi duran sıcak renkler sayılmaz."""
+    import numpy as np
+    total = media.duration(path)
+    vals = []
+    for frac in (0.25, 0.5, 0.75):
+        frames = []
+        for dt in (0.0, 0.25):
+            proc = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{total * frac + dt:.2f}", "-i", str(path),
+                                   "-frames:v", "1", "-vf", "scale=320:180", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                                   "-"], capture_output=True)
+            if proc.returncode != 0 or len(proc.stdout) < 320 * 180 * 3:
+                break
+            frames.append(np.frombuffer(proc.stdout[:320 * 180 * 3], np.uint8).reshape(180, 320, 3)
+                          .astype(np.float32) / 255)
+        if len(frames) < 2:
+            continue
+        a, b = frames
+        warm = (a[..., 0] > 0.6) & (a[..., 0] > a[..., 1] + 0.05) & (a.mean(axis=2) > 0.35)
+        moving = np.abs(a - b).mean(axis=2) > 0.06
+        vals.append(float((warm & moving).mean()))
+    return sorted(vals)[len(vals) // 2] if vals else 0.0
+
+
+FIRE_MOTION_MIN = 0.005   # karenin en az ~%0,5'i titreyen alev olmalı (ateşsiz şömine elenir)
+
+
 def fireplace_framing(path: Path) -> bool:
-    """Ateş görünür ama kareyi doldurmuyor: şömine gövdesi ve çevresi de kadrajda."""
-    return FIRE_FILL_MIN <= fire_fill(path) <= FIRE_FILL_MAX
+    """Ateş gerçekten yanıyor (titreyen alev var) ama kareyi doldurmuyor: şömine gövdesi ve çevresi de kadrajda."""
+    return FIRE_FILL_MIN <= fire_fill(path) <= FIRE_FILL_MAX and fire_motion(path) >= FIRE_MOTION_MIN
 
 
 SUMMER_GREEN = 0.12  # karenin %12'sinden fazlası canlı yeşilse yaz çekimi sayılır
