@@ -566,6 +566,8 @@ class Pipeline:
 
     FIRE_QUERIES = ("stone fireplace burning", "brick fireplace fire", "fireplace in living room",
                     "cozy fireplace room", "fireplace mantel fire", "rustic fireplace burning wood")
+    FIRE_QUERIES_4K = ("cinematic fireplace", "fireplace at night", "cabin fireplace", "christmas fireplace",
+                       "fireplace logs burning", "luxury fireplace interior")
     FIRE_REQUIRE = ("fireplace", "hearth", "chimney", "mantel")   # şöminenin kendisi olmalı, yalnız ateş değil
     FIRE_EXCLUDE = ("candle", "wildfire", "forest-fire", "house-fire", "bonfire", "campfire", "beach", "match",
                     "lighter", "torch", "grill", "barbecue", "bbq", "fire-truck", "firefighter", "explosion",
@@ -579,14 +581,21 @@ class Pipeline:
         Kendi çıtırtı sesi olanlar öne (ses görüntüyle birebir uyumlu). Döner: [{loop, own_audio, pid}]."""
         rng = rng or random.Random()
         used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
-        items = stock.fetch_scene_clips(self.FIRE_QUERIES, dest / "dl", used, rng, n=n,
-                                        require_words=self.FIRE_REQUIRE, exclude_words=self.FIRE_EXCLUDE,
-                                        accept=stock.fireplace_framing, max_downloads=n * 5)
+        dl = CONFIG.work_dir / f"dl_{dest.parent.name}_{dest.name}"   # 4K indirmeler kalıcı diski doldurmasın
+        items = stock.fetch_uhd_fireplaces(self.FIRE_QUERIES + self.FIRE_QUERIES_4K, dl, used, n,
+                                           self.FIRE_REQUIRE, self.FIRE_EXCLUDE)
+        if not items:   # 4K bulunamadı: eski yöntem (1080p); başlıkta 4K yazmaz
+            items = stock.fetch_scene_clips(self.FIRE_QUERIES, dl, used, rng, n=n,
+                                            require_words=self.FIRE_REQUIRE, exclude_words=self.FIRE_EXCLUDE,
+                                            accept=stock.fireplace_framing, max_downloads=n * 5)
         out = []
         try:
             for it in items:
                 try:
-                    loop, own = fireplace.fire_av_loop(it.path)
+                    uhd = fireplace.is_uhd(it.path)
+                    loop, own = (fireplace.fire_av_loop(it.path, fireplace.UHD, max_seconds=60) if uhd
+                                 else fireplace.fire_av_loop(it.path))
+                    it.path.unlink(missing_ok=True)
                     out.append({"loop": loop, "own_audio": own, "pid": it.provider_id})
                 except media.MediaError as e:
                     log.warning("Ateş döngüsü yapılamadı (%s): %s", it.provider_id, e)
@@ -595,7 +604,7 @@ class Pipeline:
                     c.execute("INSERT OR IGNORE INTO stock_used(provider_id, theme, used_at) VALUES (?, ?, ?)",
                               (it.provider_id, "fireplace_hd", iso(utcnow())))
         finally:
-            shutil.rmtree(dest / "dl", ignore_errors=True)
+            shutil.rmtree(dl, ignore_errors=True)
         out.sort(key=lambda c: not c["own_audio"])
         return out
 
@@ -612,11 +621,63 @@ class Pipeline:
         if not src.exists():
             raise ValueError("Bu örnek artık yok; /somine ornek ile yeniden isteyin")
         dst = fireplace.cache_dir() / "fire_chosen.mp4"
-        shutil.copyfile(src, dst)
+        shutil.move(src, dst)
         own = (fireplace.cache_dir() / "fire_pick" / f"cand_{k}.own").exists()
         self.db.set_setting("fire_hd_choice", str(dst))
         self.db.set_setting("fire_hd_choice_audio", "1" if own else "0")
         return dst
+
+    # (başlık, kapak yazısı, açıklamanın ilk cümlesi): her videoda sıradaki; son kullanılan tekrar gelmez
+    FIRE_TEXTS = (
+        ("Real Crackling Fireplace{q} 🔥 {length} | No Music, Just Fire Sounds", "REAL FIRE",
+         "No music and no talking, just logs burning down slowly in a real hearth."),
+        ("Fireplace Sounds for Sleep{q} 🌙 {length} | Real Fire, No Music, No Talking", "SLEEP BY THE FIRE",
+         "Turn the lights off, lower the volume and let the last fire of the day put you to sleep."),
+        ("Crackling Fire for Deep Focus{q} 📖 {length} | Real Fireplace, No Music", "FIRE FOR FOCUS",
+         "A steady fire in the corner of your screen while you read, write or study."),
+        ("Cozy Winter Fireplace{q} ❄️ {length} | Real Fire Sounds, No Music", "WINTER FIRE",
+         "For a cold evening when you would like a fireplace in the room."),
+        ("Quiet Evening by the Fireplace{q} 🪵 {length} | Burning Logs, No Music", "QUIET EVENING",
+         "One fireplace, one long evening, nothing to follow and nowhere to be."),
+        ("Fireplace for Your TV{q} 📺 {length} | Real Fire & Crackling Logs, No Music", "FIRE FOR YOUR TV",
+         "Put it on the big screen and the living room gets a hearth."),
+        ("Warm Hearth for Reading{q} ☕ {length} | Real Fireplace Sounds, No Music", "READ BY THE FIRE",
+         "A chair, a book, something hot to drink and a real wood fire."),
+        ("Late Night Fireplace{q} 🌌 {length} | Soft Crackling Fire, No Music", "LATE NIGHT FIRE",
+         "Made for the hours when the house is already quiet."),
+    )
+
+    def _fire_text(self, length: str, q4: str) -> tuple[str, str, str]:
+        recent = self.recent_titles(60)
+        def last_use(t) -> int:     # kaç video önce kullanıldı (hiç kullanılmadıysa çok büyük)
+            head = t[0].split("{q}")[0]
+            return next((i for i, r in enumerate(recent) if r.startswith(head)), 10 ** 6)
+        best = max(self.FIRE_TEXTS, key=last_use)
+        return (metadata.shorten(best[0].format(q=q4, length=length), 100), best[1], best[2] + "\n\n")
+
+    # ---- 4K videolar geçici diskte; yeniden başlatmada silinirse döngü + sesten tekrar kurulur
+    WORK_BUDGET = int(40e9)
+
+    @staticmethod
+    def _work_file(video_id: int) -> Path:
+        return CONFIG.work_dir / f"video_{video_id}.mp4"
+
+    def work_free_bytes(self) -> int:
+        CONFIG.work_dir.mkdir(parents=True, exist_ok=True)
+        used = sum(f.stat().st_size for f in CONFIG.work_dir.rglob("*") if f.is_file())
+        return int(min(shutil.disk_usage(CONFIG.work_dir).free - 1e9, self.WORK_BUDGET - used))
+
+    def ensure_rendered(self, row, progress: Progress = _noop) -> None:
+        """Onaylanan 4K videonun dosyası geçici diskten silinmişse yeniden kur."""
+        path = Path(row["video_path"]) if row["video_path"] else None
+        if path is None or path.exists() or path != self._work_file(row["id"]):
+            return
+        d = CONFIG.media_dir / f"video_{row['id']}"
+        loop, mix = d / "loop_src.mp4", d / "mix.mp3"
+        if not (loop.exists() and mix.exists()):
+            raise ValueError(f"Video #{row['id']} dosyası kaybolmuş; reddedip yeniden üretin: /somine")
+        progress("🎬 4K video yeniden kuruluyor (bot yeniden başlamıştı)")
+        media.mux_big(loop, mix, path)
 
     def create_fireplace_long(self, progress: Progress = _noop, with_music: bool = False,
                               minutes: int | None = None) -> int:
@@ -646,7 +707,18 @@ class Pipeline:
                 if not found:
                     raise ValueError("Uygun şömine çekimi bulunamadı (Pexels anahtarı ya da kendi şömine videon gerekli).")
                 scene = found[0]
-            loop, own_audio = scene["loop"], scene["own_audio"]
+            own_audio = scene["own_audio"]
+            loop = d / "loop_src.mp4"     # video yeniden kurulabilsin diye onaya kadar saklanır
+            if scene["pid"] == "chosen":  # üretim yarıda kalırsa seçim kaybolmasın
+                shutil.copyfile(scene["loop"], loop)
+            else:
+                shutil.move(scene["loop"], loop)
+            uhd = fireplace.is_uhd(loop)
+            if uhd:                       # geçici diske sığan süre
+                rate_big = loop.stat().st_size / media.duration(loop) + self.AUDIO_BYTES_PER_SEC
+                target = min(rng.randint(min(lo, hi), hi), int(self.work_free_bytes() / rate_big * 0.9))
+                if target < min(lo, 45 * 60):
+                    raise ValueError("Geçici diskte 4K video için yer yok; bekleyen videoları onaylayın ya da reddedin.")
             # ses: çekimin kendi çıtırtısı (görüntüyle senkron) ya da gerçek ateş kaydı
             if own_audio:
                 fire = fireplace.loop_audio_exact(loop, d / "fire_bed.wav")
@@ -682,18 +754,25 @@ class Pipeline:
                            str(mix)])
             total = media.duration(mix)
             progress("🎬 Tek sahne, baştan sona aynı şömine (sabit kamera) birleştiriliyor")
-            out = media.mux(loop, mix, d / "video.mp4")   # ses ve görüntü aynı periyotla döner: senkron kalır
+            out = (media.mux_big(loop, mix, self._work_file(video_id)) if uhd
+                   else media.mux(loop, mix, d / "video.mp4"))   # ses ve görüntü aynı periyotla döner: senkron kalır
             loops = [loop]
             fireplace.still_frame(fireplace.Background("video", loops[0]), d / "image.png")
             length = media.fmt_long(total)
-            if with_music:
-                title = metadata.shorten(f"Cozy Fireplace & Soft Piano 🔥 {length} | Crackling Fire with Relaxing "
+            q4 = " 4K" if uhd else ""
+            headline, subline, intro = "COZY FIREPLACE", length.upper() + (" · 4K" if uhd else ""), ""
+            kind = "real" if own_audio else fireplace.bed_kind()
+            if not with_music and kind == "real":
+                title, headline, intro = self._fire_text(length, q4)
+                subline = f"{length.upper()}{' · 4K' if uhd else ''} · NO MUSIC"
+            elif with_music:
+                title = metadata.shorten(f"Cozy Fireplace & Soft Piano{q4} 🔥 {length} | Crackling Fire with Relaxing "
                                          "Music for Sleep, Study & Focus", 100)
             else:
-                title = metadata.shorten(f"Cozy Fireplace 🔥 {length} of Crackling Fire Sounds | Relaxing Fireplace "
+                title = metadata.shorten(f"Cozy Fireplace{q4} 🔥 {length} of Crackling Fire Sounds | Relaxing Fireplace "
                                          "Ambience for Sleep, Study & Focus", 100)
-            body = (f"{length} of a warm, crackling wood fire in a real fireplace — real footage and real fire "
-                    "sounds" + (", with soft relaxing music" if with_music else ", no music") + ".\n\n"
+            body = (intro + f"{length} of a warm, crackling wood fire in a real fireplace — real{q4} footage"
+                    + (" and real fire sounds" if kind == "real" else " with crackling fire sounds") + (", with soft relaxing music" if with_music else ", no music") + ".\n\n"
                     "✨ Perfect for:\n• Deep sleep & insomnia relief\n• Studying, reading & deep work\n"
                     "• Cozy winter evenings\n• Relaxing after a long day\n• Meditation & stress relief\n"
                     "• A warm background for your home\n\nDim the lights, get cozy and let the fire crackle. 🔥\n\n"
@@ -704,18 +783,22 @@ class Pipeline:
             tags = ["fireplace", "crackling fire", "fireplace sounds", "cozy fireplace", "fireplace ambience",
                     "fire sounds for sleep", "relaxing fireplace", "burning logs", "fireplace 3 hours", "asmr fire"]
             self.db.update_video(video_id, title=title, description=desc, tags=tags,
-                                 thumbnail_text="COZY FIREPLACE")
+                                 thumbnail_text=headline,
+                                 ai_free=0 if with_music or kind == "ai" else 1)
             preview = media.make_preview(mix, d / "preview.mp3", max_seconds=600)
-            thumb = self._thumb_candidates(video_id, d / "image.png", "COZY FIREPLACE", length.upper(), ())
+            thumb = self._thumb_candidates(video_id, d / "image.png", headline, subline, ())
             self.db.update_video(video_id, video_path=str(out), preview_path=str(preview), thumb_path=str(thumb),
                                  status="pending")
+            if scene["pid"] == "chosen":
+                Path(scene["loop"]).unlink(missing_ok=True)
+                self.db.set_setting("fire_hd_choice", "")   # aynı şömine ikinci videoda kullanılmaz
         except Exception as e:
             self.db.update_video(video_id, status="failed", error=str(e)[:1000])
             self.housekeeping()
             raise
         return video_id
 
-    def fire_samples(self, dest: Path, n: int = 3) -> list[dict]:
+    def fire_samples(self, dest: Path, n: int = 4) -> list[dict]:
         """Telegram için örnekler (20 sn): her biri seçilebilir aday olarak saklanır (fire_pick/cand_k.mp4)."""
         dest.mkdir(parents=True, exist_ok=True)
         pick = fireplace.cache_dir() / "fire_pick"
@@ -725,7 +808,9 @@ class Pipeline:
         bed = None
         out = []
         for k, c in enumerate(found, 1):
-            shutil.copyfile(c["loop"], pick / f"cand_{k}.mp4")
+            cand = pick / f"cand_{k}.mp4"
+            shutil.move(c["loop"], cand)
+            c = {**c, "loop": cand}
             if c["own_audio"]:
                 (pick / f"cand_{k}.own").touch()
             f = dest / f"fire_sample_{k}.mp4"
@@ -739,7 +824,7 @@ class Pipeline:
                            str(bed), "-t", "20", "-map", "0:v", "-map", "1:a", "-vf", "scale=-2:720", "-c:v", "libx264",
                            "-preset", "veryfast", "-crf", "24", "-c:a", "aac", "-b:a", "128k", "-movflags",
                            "+faststart", str(f)])
-            out.append({"file": f, "own_audio": c["own_audio"], "k": k})
+            out.append({"file": f, "own_audio": c["own_audio"], "k": k, "uhd": fireplace.is_uhd(c["loop"])})
         return out
 
     def _continuation_visuals(self, video_id: int, theme: Theme, ser, rng: random.Random) -> Path:
@@ -1506,8 +1591,13 @@ class Pipeline:
             for f in cache.glob(pattern):
                 f.unlink(missing_ok=True)
         week2 = time_mod.time() - 3 * 86400    # 3 gündür kullanılmayan (ör. eski ayarlı) arka plan döngüleri
-        for f in list(cache.glob("loop_*.mp4")) + list(cache.glob("preview_loop_*.mp4")):
+        for f in list(cache.glob("loop_*.mp4")) + list(cache.glob("fireav_*.mp4")) + list(cache.glob("preview_loop_*.mp4")):
             if f.stat().st_mtime < week2:
+                f.unlink(missing_ok=True)
+        keep = {self._work_file(r["id"]) for r in self.db.query(
+            "SELECT id FROM videos WHERE status IN ('pending', 'uploading', 'building')")}
+        for f in CONFIG.work_dir.glob("video_*.mp4"):
+            if f not in keep:
                 f.unlink(missing_ok=True)
         shutil.rmtree(cache / "fire_pick", ignore_errors=True)
         shutil.rmtree(cache / "fire_candidates", ignore_errors=True)
@@ -2049,6 +2139,8 @@ class Pipeline:
         for row, when in items:
             self.db.update_video(row["id"], status="uploading")
             try:
+                if not row["youtube_id"] and yt is not None:
+                    self.ensure_rendered(row, progress)
                 progress(f"⬆️ Yükleniyor: {row['title']}")
                 description = row["description"] or ""
                 if self.FULL_LINK_TOKEN in description:  # Short: ana videonun linki (az önce yüklendi)
@@ -2157,7 +2249,8 @@ class Pipeline:
         if row["kind"] == "short":
             shutil.rmtree(CONFIG.media_dir / f"video_{row['id']}", ignore_errors=True)
         if row["kind"] in LONG_KINDS:
-            (CONFIG.media_dir / f"video_{row['id']}" / "preview.mp4").unlink(missing_ok=True)
+            for f in ("preview.mp4", "loop_src.mp4", "fire_bed.wav", "fire_bed.m4a"):
+                (CONFIG.media_dir / f"video_{row['id']}" / f).unlink(missing_ok=True)
         if row["kind"] == "daily":
             for f in ("collage.mp4", "collage_v.mp4", "audio.mp3", "preview.mp4"):
                 (CONFIG.media_dir / f"video_{row['id']}" / f).unlink(missing_ok=True)
@@ -2170,7 +2263,8 @@ class Pipeline:
             if row["video_path"]:
                 Path(row["video_path"]).unlink(missing_ok=True)
             if row["kind"] in LONG_KINDS:  # parçalar kütüphanede kalır, büyük mix dosyası silinir
-                (CONFIG.media_dir / f"video_{row['id']}" / "mix.mp3").unlink(missing_ok=True)
+                for f in ("mix.mp3", "loop_src.mp4"):
+                    (CONFIG.media_dir / f"video_{row['id']}" / f).unlink(missing_ok=True)
 
     # ------------------------------------------------------------------ stats
     def refresh_stats(self) -> int:

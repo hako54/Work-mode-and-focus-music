@@ -156,7 +156,7 @@ class YouTube:
         response, retries = None, 0
         while response is None:
             try:
-                _, response = req.next_chunk()
+                _, response = req.next_chunk(num_retries=5)   # büyük dosyada kısa ağ kopması yüklemeyi bozmasın
             except HttpError as e:
                 if e.resp.status in (500, 502, 503, 504) and retries < 5:
                     retries += 1

@@ -21,6 +21,17 @@ def setup_logging() -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def apply_trial_settings(db) -> None:
+    """Patronun onayladığı 4 haftalık deneme (28.12.2026-24.01.2027), bir kez uygulanır: otomatik üretim ve
+    Short kapalı, cevapsız video kendiliğinden yayınlanmaz. Telegram'dan /devam ve /ayar ile geri alınabilir."""
+    from . import profiles
+    if profiles.current().key != "romantic" or db.get_setting("trial_2026_12") == "1":
+        return
+    for key, value in (("paused", "1"), ("make_shorts", "0"), ("auto_approve_hours", "0"),
+                       ("fire_hd_choice", ""), ("trial_2026_12", "1")):
+        db.set_setting(key, value)
+
+
 def main() -> None:
     setup_logging()
     log = logging.getLogger("main")
@@ -33,7 +44,9 @@ def main() -> None:
     from .bot import Bot
     from .db import Database
 
-    Bot(Database(CONFIG.db_path)).run()
+    db = Database(CONFIG.db_path)
+    apply_trial_settings(db)
+    Bot(db).run()
 
 
 if __name__ == "__main__":

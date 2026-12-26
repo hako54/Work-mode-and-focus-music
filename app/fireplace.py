@@ -23,6 +23,7 @@ import random
 import shutil
 import subprocess
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -219,6 +220,37 @@ def has_crackle_audio(src: Path) -> bool:
     return crackle_stats(src)[0] >= MIN_CRACKLES_PER_SEC
 
 
+UHD = (3840, 2160)
+UHD_MAXRATE = ["-maxrate", "12000k", "-bufsize", "24000k"]   # 2 saat ≈ 11 GB
+
+
+def is_uhd(path: Path) -> bool:
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width",
+                          "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout.strip().strip(",")
+    return out.isdigit() and int(out) >= 3840
+
+
+def native_fps(src: Path) -> Fraction:
+    """Çekimin kendi kare hızı (24 fps sinema çekimi 30'a çevrilince takılır); 50-60 fps yarıya iner."""
+    raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate",
+                          "-of", "csv=p=0", str(src)], capture_output=True, text=True).stdout.strip().strip(",")
+    try:
+        fps = Fraction(raw)
+    except (ValueError, ZeroDivisionError):
+        return Fraction(media.FPS)
+    if fps > 40:
+        fps /= 2
+    return fps if 20 <= fps <= 31 else Fraction(media.FPS)
+
+
+def bed_kind() -> str:
+    """Hazır ateş sesinin türü: real (gerçek kayıt) | ai (ElevenLabs) | synth."""
+    path = ambience_bed()
+    if path in (user_fire_sound(), cache_dir() / f"{AUTO_CACHE}.m4a"):
+        return "real"
+    return "ai" if path.name.startswith("fire_elevenlabs") else "synth"
+
+
 def fire_av_loop(src: Path, size: tuple[int, int] = (1920, 1080), max_seconds: float = 40.0,
                  xfade: float = 2.0) -> tuple[Path, bool]:
     """Şömine çekiminden dikişsiz döngü; çekimin kendi çıtırtısı varsa ses de aynı şekilde döngülenir (senkron).
@@ -226,36 +258,38 @@ def fire_av_loop(src: Path, size: tuple[int, int] = (1920, 1080), max_seconds: f
     Döner: (döngü, kendi_sesi_var_mı). Doğal renkler, kamera sabit, normal hız (önbellekli)."""
     w, h = size
     own = has_crackle_audio(src)
-    out = cache_dir() / f"fireav_{_key(src, w, h, 'v3', 'a' if own else 'n')}.mp4"
+    out = cache_dir() / f"fireav_{_key(src, w, h, 'v4' if w >= UHD[0] else 'v3', 'a' if own else 'n')}.mp4"
     if out.exists():
         os.utime(out)
         return out, own
-    fps = media.FPS
-    length = math.floor(min(max_seconds, media.duration(src)) * fps) / fps   # kare sınırına oturt: ses-görüntü
+    uhd = w >= UHD[0]
+    fps = native_fps(src) if uhd else Fraction(media.FPS)
+    length = float(math.floor(min(max_seconds, media.duration(src)) * fps) / fps)   # kare sınırına oturt: ses-görüntü
     if length < 6:                                                          # uzunluğu birebir aynı olsun
         raise media.MediaError("Çekim çok kısa")
-    x = round(min(xfade, length / 4) * fps) / fps
-    v = (f"[0:v]trim=0:{length:.3f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=increase,"
-         f"crop={w}:{h},fps={media.FPS},{FIRE_GRADE},format=yuv420p,split=3[a][b][c];"
-         f"[a]trim={x:.3f}:{length - x:.3f},setpts=PTS-STARTPTS,fps={media.FPS}[mid];"
-         f"[b]trim={length - x:.3f}:{length:.3f},setpts=PTS-STARTPTS,fps={media.FPS}[tail];"
-         f"[c]trim=0:{x:.3f},setpts=PTS-STARTPTS,fps={media.FPS}[head];"
-         f"[tail][head]xfade=transition=fade:duration={x:.3f}:offset=0[blend];[mid][blend]concat=n=2:v=1:a=0[vout]")
+    x = float(round(min(xfade, length / 4) * fps) / fps)
+    v = (f"[0:v]trim=0:{length:.6f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=increase,"
+         f"crop={w}:{h},fps={fps},{FIRE_GRADE},format=yuv420p,split=3[a][b][c];"
+         f"[a]trim={x:.6f}:{length - x:.6f},setpts=PTS-STARTPTS,fps={fps}[mid];"
+         f"[b]trim={length - x:.6f}:{length:.6f},setpts=PTS-STARTPTS,fps={fps}[tail];"
+         f"[c]trim=0:{x:.6f},setpts=PTS-STARTPTS,fps={fps}[head];"
+         f"[tail][head]xfade=transition=fade:duration={x:.6f}:offset=0[blend];[mid][blend]concat=n=2:v=1:a=0[vout]")
     maps = ["-map", "[vout]"]
     if own:   # ses de aynı noktalardan kesilip aynı süreyle bindirilir: görüntüyle tam aynı uzunlukta döngü
-        v += (f";[0:a]atrim=0:{length:.3f},asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,"
+        v += (f";[0:a]atrim=0:{length:.6f},asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,"
               "asplit=3[aa][ab][ac];"
-              f"[aa]atrim={x:.3f}:{length - x:.3f},asetpts=PTS-STARTPTS[amid];"
-              f"[ab]atrim={length - x:.3f}:{length:.3f},asetpts=PTS-STARTPTS[atail];"
-              f"[ac]atrim=0:{x:.3f},asetpts=PTS-STARTPTS[ahead];"
-              f"[atail][ahead]acrossfade=d={x:.3f}:c1=qsin:c2=qsin[ablend];[amid][ablend]concat=n=2:v=0:a=1[aout]")
+              f"[aa]atrim={x:.6f}:{length - x:.6f},asetpts=PTS-STARTPTS[amid];"
+              f"[ab]atrim={length - x:.6f}:{length:.6f},asetpts=PTS-STARTPTS[atail];"
+              f"[ac]atrim=0:{x:.6f},asetpts=PTS-STARTPTS[ahead];"
+              f"[atail][ahead]acrossfade=d={x:.6f}:c1=qsin:c2=qsin[ablend];[amid][ablend]concat=n=2:v=0:a=1[aout]")
         maps += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
     else:
         maps += ["-an"]
     tmp = out.with_name(out.stem + ".part.mp4")
     try:
-        media.run(["ffmpeg", "-y", "-i", str(src), "-filter_complex", v, *maps, "-c:v", "libx264", "-preset", "slow",
-                   "-crf", "21", *FIRE_MAXRATE, "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p", str(tmp)])
+        media.run(["ffmpeg", "-y", "-i", str(src), "-filter_complex", v, *maps, "-c:v", "libx264", "-preset",
+                   "medium" if uhd else "slow", "-crf", "20" if uhd else "21", *(UHD_MAXRATE if uhd else FIRE_MAXRATE),
+                   "-g", str(round(fps * 2)), "-pix_fmt", "yuv420p", str(tmp)])
         tmp.replace(out)
     finally:
         tmp.unlink(missing_ok=True)

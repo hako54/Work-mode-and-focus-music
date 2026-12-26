@@ -264,9 +264,9 @@ def fire_motion(path: Path) -> float:
 FIRE_MOTION_MIN = 0.005   # karenin en az ~%0,5'i titreyen alev olmalı (ateşsiz şömine elenir)
 
 
-def fireplace_framing(path: Path) -> bool:
+def fireplace_framing(path: Path, fill_max: float = FIRE_FILL_MAX) -> bool:
     """Ateş gerçekten yanıyor (titreyen alev var) ama kareyi doldurmuyor: şömine gövdesi ve çevresi de kadrajda."""
-    return FIRE_FILL_MIN <= fire_fill(path) <= FIRE_FILL_MAX and fire_motion(path) >= FIRE_MOTION_MIN
+    return FIRE_FILL_MIN <= fire_fill(path) <= fill_max and fire_motion(path) >= FIRE_MOTION_MIN
 
 
 SUMMER_GREEN = 0.12  # karenin %12'sinden fazlası canlı yeşilse yaz çekimi sayılır
@@ -330,6 +330,109 @@ def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng:
             path.unlink(missing_ok=True)
             continue
         out.append(StockItem(pid, "video", path, slow_factor(f)))
+    return out
+
+
+CINEMA_MIN = 0.35
+
+
+def cinema_score(path: Path) -> float:
+    """Şömine çekiminin güzelliği (0-1): kamera sabit, oda seçiliyor (kapkara değil), sıcak ışık, dokulu çevre.
+    Kamera oynuyorsa 0: döngünün geçişinde görüntü kayar."""
+    import numpy as np
+    total = media.duration(path)
+    fr = []
+    for frac in (0.08, 0.5, 0.9):
+        p = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{total * frac:.2f}", "-i", str(path), "-frames:v", "1",
+                            "-vf", "scale=160:90:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                           capture_output=True)
+        if p.returncode != 0 or len(p.stdout) < 160 * 90 * 3:
+            return 0.0
+        fr.append(np.frombuffer(p.stdout[:160 * 90 * 3], np.uint8).reshape(90, 160, 3).astype(np.float32) / 255)
+    hot = np.zeros((90, 160), bool)      # alev ve çevresi: sabitlik ölçüsüne girmez
+    for f in fr:
+        hot |= (f[..., 0] > 0.55) & (f[..., 0] > f[..., 2] + 0.15)
+    for ax in (0, 1):
+        hot |= np.roll(hot, 3, ax) | np.roll(hot, -3, ax)
+    room = ~hot[1:, 1:]
+    if room.mean() < 0.2:
+        return 0.0
+    edges = []
+    for f in fr:
+        g = np.sqrt(f.mean(axis=2))      # karanlık köşelerdeki doku da sayılsın
+        edges.append((np.abs(np.diff(g, axis=0))[:, 1:] + np.abs(np.diff(g, axis=1))[1:, :])[room])
+    if min(e.std() for e in edges) < 1e-3:
+        return 0.0                       # ateşin çevresi düz siyah
+    steady = min(float(np.corrcoef(edges[0], e)[0, 1]) for e in edges[1:])
+    if steady < 0.6:
+        return 0.0
+    mid = fr[1]
+    light = float(np.median(np.sqrt(mid.mean(axis=2))[1:, 1:][room]))       # ateş dışındaki ortamın aydınlığı
+    light_s = min(1.0, light / 0.30) if light < 0.65 else 0.4               # gündüz gibi parlak oda da istenmez
+    detail = min(1.0, float(edges[1].mean()) / 0.06)
+    warm = min(1.0, max(0.0, float((mid[..., 0] - mid[..., 2]).mean()) / 0.12))
+    return 0.2 * steady + 0.35 * light_s + 0.25 * detail + 0.2 * warm
+
+
+def _uhd_file(files: list[dict]) -> dict | None:
+    """Gerçek 4K (3840x2160) yatay mp4; yoksa None."""
+    ok = [f for f in files if f.get("file_type") == "video/mp4" and (f.get("width") or 0) >= 3840
+          and (f.get("height") or 0) >= 2000 and f["width"] / f["height"] >= 1.6]
+    return min(ok, key=lambda f: f["width"]) if ok else None
+
+
+def fetch_uhd_fireplaces(queries: tuple[str, ...], dest: Path, used: set[str], n: int,
+                         require_words: tuple[str, ...], exclude_words: tuple[str, ...],
+                         max_checks: int = 40) -> list[StockItem]:
+    """En güzel n gerçek 4K şömine çekimi. Elemeler küçük kopyada yapılır, 4K yalnızca seçilenlerde iner."""
+    if not available():
+        return []
+    dest.mkdir(parents=True, exist_ok=True)
+    pools: list[list[dict]] = []
+    seen: set[int] = set()
+    for q in queries:
+        try:
+            res = _get("/videos/search", {"query": q, "orientation": "landscape", "per_page": 80, "size": "large"})
+        except (requests.RequestException, ValueError) as e:
+            log.warning("Pexels 4K araması başarısız (%s): %s", q, e)
+            continue
+        pool = []
+        for v in res.get("videos", []):
+            url = str(v.get("url", "")).lower()
+            if (v.get("id") in seen or f"v{v.get('id')}" in used or v.get("duration", 0) < 15 or not _calm(v)
+                    or not any(w in url for w in require_words) or any(w in url for w in (*exclude_words, "ai-generated", "generated", "artificial"))
+                    or not _uhd_file(v.get("video_files", []))):
+                continue
+            seen.add(v["id"])
+            pool.append(v)
+        pools.append(pool)
+    order = [p[i] for i in range(max(map(len, pools), default=0)) for p in pools if i < len(p)]
+    scored: list[tuple[float, dict]] = []
+    for v in order[:max_checks]:
+        small = [f for f in v["video_files"] if f.get("file_type") == "video/mp4" and (f.get("width") or 0) >= 640]
+        probe = dest / f"probe_{v['id']}.mp4"
+        try:
+            _download(min(small, key=lambda f: f["width"])["link"], probe)
+            # alevin aydınlattığı kızıl tuğla da "ateş rengi" sayılır: odanın görünmesini cinema_score denetler
+            score = cinema_score(probe) if fireplace_framing(probe, fill_max=0.45) else 0.0
+        except (requests.RequestException, media.MediaError, ValueError) as e:
+            log.warning("4K aday incelenemedi (v%s): %s", v["id"], e)
+            continue
+        finally:
+            probe.unlink(missing_ok=True)
+        if score >= CINEMA_MIN:
+            scored.append((score + 0.15 * min(1.0, v["duration"] / 40), v))   # uzun çekim: tekrar daha az belli
+    scored.sort(key=lambda x: -x[0])
+    log.info("4K şömine: %d aday, %d uygun", len(order), len(scored))
+    out: list[StockItem] = []
+    for _, v in scored:
+        if len(out) >= n:
+            break
+        pid = f"v{v['id']}"
+        try:
+            out.append(StockItem(pid, "video", _download(_uhd_file(v["video_files"])["link"], dest / f"{pid}.mp4")))
+        except requests.RequestException as e:
+            log.warning("4K çekim indirilemedi (%s): %s", pid, e)
     return out
 
 

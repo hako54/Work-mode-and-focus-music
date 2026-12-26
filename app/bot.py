@@ -183,7 +183,7 @@ class Bot:
         self.schedule_jobs()
         await self._start_web()
         asyncio.create_task(self._announce_paintings())
-        if self.db.get_setting("fire_hd_samples") != "3":
+        if self.db.get_setting("fire_hd_samples") != "4k":
             asyncio.create_task(self._send_fire_samples(first_time=True))
         if self.db.get_setting("xmas_samples_v2") != "1":
             asyncio.create_task(self._send_christmas_samples(first_time=True))
@@ -594,7 +594,7 @@ class Bot:
         if not stock.available():
             return
         try:
-            await self.notify("🔥 Şömine örnekleri hazırlanıyor: şöminenin kendisi görünen, ateşi gerçekten yanan "
+            await self.notify("🔥 4K şömine örnekleri hazırlanıyor: sabit kamera, sıcak ışık, ateşi gerçekten yanan "
                               "çekimler; mümkünse çekimin kendi çıtırtı sesiyle (görüntüyle birebir)…")
             dest = fireplace.cache_dir() / "fire_samples"
             items = await self.run_heavy("şömine örnekleri", lambda progress: self.pipe.fire_samples(dest))
@@ -603,7 +603,7 @@ class Bot:
                 return
             for it in items:
                 k = it["k"]
-                cap = (f"🔥 Şömine {k} — " + ("çekimin kendi sesi (senkron)" if it["own_audio"]
+                cap = (f"🔥 Şömine {k} ({'gerçek 4K' if it.get('uhd') else '1080p, 4K bulunamadı'}) — " + ("çekimin kendi sesi (senkron)" if it["own_audio"]
                                               else "eklenen gerçek çıtırtı sesi"))
                 kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"✅ Şömine {k}'i kullan", callback_data=f"fh:{k}")]])
                 for uid in CONFIG.admin_ids:
@@ -611,8 +611,8 @@ class Bot:
                         await self.app.bot.send_video(uid, fh, caption=cap, reply_markup=kb,
                                                       read_timeout=120, write_timeout=120)
                 it["file"].unlink(missing_ok=True)
-            self.db.set_setting("fire_hd_samples", "3")
-            await self.notify("Beğendiğiniz şömineyi düğmeyle seçin; 2-3 saatlik videonun tamamı o şömineyle "
+            self.db.set_setting("fire_hd_samples", "4k")
+            await self.notify("Beğendiğiniz şömineyi düğmeyle seçin; sıradaki videonun tamamı o şömineyle "
                               "olur: /somine (müziksiz) · /somine muzik · başka örnekler: /somine ornek")
         except Exception as e:  # noqa: BLE001
             log.warning("Şömine örnekleri gönderilemedi: %s", e)

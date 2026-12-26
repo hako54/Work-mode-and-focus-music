@@ -47,6 +47,9 @@ class Config:
     youtube_refresh_token: str = field(default_factory=lambda: _env("YOUTUBE_REFRESH_TOKEN"))
 
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "/data")))
+    # Bitmiş büyük videolar (4K) burada bekler: Railway'in geçici diski (100 GB), 5 GB'lık kalıcı disk değil.
+    # Yeniden başlatmada silinir; video, kalıcı diskteki döngü + sesten dakikalar içinde tekrar kurulur.
+    work_dir: Path = field(default_factory=lambda: Path(_env("WORK_DIR", "/tmp/evermore")))
     timezone: str = field(default_factory=lambda: _env("TIMEZONE", "Europe/Istanbul"))
     content_language: str = field(default_factory=lambda: _env("CONTENT_LANGUAGE", "en"))
     # Boşsa profilin varsayılan kanal adı kullanılır (bkz. app.profiles.channel_name).
