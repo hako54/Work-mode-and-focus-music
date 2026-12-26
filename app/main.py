@@ -32,6 +32,15 @@ def apply_trial_settings(db) -> None:
         db.set_setting(key, value)
 
 
+def free_unused_samples(db) -> None:
+    """26.12.2026'daki ilk 4K sürüm, gösterilip seçilmeyen sahneleri de kullanıldı saymıştı: bir kez geri al."""
+    if db.get_setting("fire_pool_fixed") == "1":
+        return
+    with db.tx() as c:
+        c.execute("DELETE FROM stock_used WHERE theme = 'fireplace_hd' AND used_at >= '2026-12-26'")
+    db.set_setting("fire_pool_fixed", "1")
+
+
 def main() -> None:
     setup_logging()
     log = logging.getLogger("main")
@@ -46,6 +55,7 @@ def main() -> None:
 
     db = Database(CONFIG.db_path)
     apply_trial_settings(db)
+    free_unused_samples(db)
     Bot(db).run()
 
 

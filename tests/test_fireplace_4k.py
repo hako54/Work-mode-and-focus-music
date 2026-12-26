@@ -119,6 +119,42 @@ def test_housekeeping_keeps_pending_4k_only(pipe):
     assert pipe._work_file(a).exists() and not pipe._work_file(b).exists()
 
 
+def test_only_the_used_scene_leaves_the_pool(pipe, tmp_path, monkeypatch):
+    base = _room(tmp_path / "s.mp4", size="640x360", secs=7)
+    asked = []
+
+    def fetch(q, dest, used, n, *a, **k):
+        asked.append(set(used))
+        dest.mkdir(parents=True, exist_ok=True)
+        out = []
+        for pid in [p for p in ("v1", "v2", "v3") if p not in used][:n]:
+            f = dest / f"{pid}.mp4"
+            f.write_bytes(base.read_bytes() + pid.encode())
+            out.append(stock.StockItem(pid, "video", f))
+        return out
+    monkeypatch.setattr(stock, "fetch_uhd_fireplaces", fetch)
+    monkeypatch.setattr(fireplace, "is_uhd", lambda p: True)
+    monkeypatch.setattr(fireplace, "UHD", (640, 360))
+    used = lambda: {r["provider_id"] for r in pipe.db.query("SELECT provider_id FROM stock_used")}  # noqa: E731
+    pipe.fire_samples(tmp_path / "a", n=2)
+    assert used() == set()                                     # göstermek harcamaz
+    pipe.fire_samples(tmp_path / "b", n=2)
+    assert asked[-1] == {"v1", "v2"}                           # ikinci istek başka sahneler getirir
+    pipe.fire_samples(tmp_path / "c", n=2)                     # hepsi gösterildi: baştan
+    pipe.choose_fireplace(2)
+    pipe.create_fireplace_long(minutes=1)
+    assert used() == {"v2"}
+
+
+def test_free_unused_samples_once(pipe):
+    with pipe.db.tx() as c:
+        for pid, theme, at in (("v1", "fireplace_hd", "2026-12-20T10:00:00+00:00"),
+                               ("v2", "fireplace_hd", "2026-12-26T10:30:00+00:00"), ("v3", "rain", "2026-12-26T10:30:00")):
+            c.execute("INSERT INTO stock_used(provider_id, theme, used_at) VALUES (?, ?, ?)", (pid, theme, at))
+    main.free_unused_samples(pipe.db)
+    assert {r["provider_id"] for r in pipe.db.query("SELECT provider_id FROM stock_used")} == {"v1", "v3"}
+
+
 def test_trial_settings_applied_once(pipe):
     main.apply_trial_settings(pipe.db)
     assert [pipe.db.get_setting(k) for k in ("paused", "make_shorts", "auto_approve_hours")] == ["1", "0", "0"]

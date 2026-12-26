@@ -567,7 +567,9 @@ class Pipeline:
     FIRE_QUERIES = ("stone fireplace burning", "brick fireplace fire", "fireplace in living room",
                     "cozy fireplace room", "fireplace mantel fire", "rustic fireplace burning wood")
     FIRE_QUERIES_4K = ("cinematic fireplace", "fireplace at night", "cabin fireplace", "christmas fireplace",
-                       "fireplace logs burning", "luxury fireplace interior")
+                       "fireplace logs burning", "luxury fireplace interior", "fireplace",
+                       "burning fireplace", "fire in fireplace", "hearth fire", "wood fireplace", "fireplace flames",
+                       "living room fireplace evening", "winter fireplace", "old stone fireplace", "modern fireplace")
     FIRE_REQUIRE = ("fireplace", "hearth", "chimney", "mantel")   # şöminenin kendisi olmalı, yalnız ateş değil
     FIRE_EXCLUDE = ("candle", "wildfire", "forest-fire", "house-fire", "bonfire", "campfire", "beach", "match",
                     "lighter", "torch", "grill", "barbecue", "bbq", "fire-truck", "firefighter", "explosion",
@@ -575,12 +577,13 @@ class Pipeline:
                     "screen", "tv", "digital", "3d", "render")
     FIRE_SEG_SEC = (1800, 2700)   # ateş çekimleri 30-45 dk'da bir yumuşak geçişle değişir
 
-    def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None) -> list[dict]:
+    def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None,
+                   skip: set[str] | None = None) -> list[dict]:
         """Şöminenin kendisi görünen, ateşi gerçekten yanan doğal çekimler -> dikişsiz döngüler.
 
         Kendi çıtırtı sesi olanlar öne (ses görüntüyle birebir uyumlu). Döner: [{loop, own_audio, pid}]."""
         rng = rng or random.Random()
-        used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")}
+        used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")} | (skip or set())
         dl = CONFIG.work_dir / f"dl_{dest.parent.name}_{dest.name}"   # 4K indirmeler kalıcı diski doldurmasın
         items = stock.fetch_uhd_fireplaces(self.FIRE_QUERIES + self.FIRE_QUERIES_4K, dl, used, n,
                                            self.FIRE_REQUIRE, self.FIRE_EXCLUDE)
@@ -599,10 +602,6 @@ class Pipeline:
                     out.append({"loop": loop, "own_audio": own, "pid": it.provider_id})
                 except media.MediaError as e:
                     log.warning("Ateş döngüsü yapılamadı (%s): %s", it.provider_id, e)
-            with self.db.tx() as c:
-                for it in items:
-                    c.execute("INSERT OR IGNORE INTO stock_used(provider_id, theme, used_at) VALUES (?, ?, ?)",
-                              (it.provider_id, "fireplace_hd", iso(utcnow())))
         finally:
             shutil.rmtree(dl, ignore_errors=True)
         out.sort(key=lambda c: not c["own_audio"])
@@ -613,7 +612,7 @@ class Pipeline:
         raw = self.db.get_setting("fire_hd_choice")
         if raw and Path(raw).exists():
             return {"loop": Path(raw), "own_audio": bool(int(self.db.get_setting("fire_hd_choice_audio") or 0)),
-                    "pid": "chosen"}
+                    "pid": "chosen", "source": self.db.get_setting("fire_hd_choice_pid")}
         return None
 
     def choose_fireplace(self, k: int) -> Path:
@@ -625,6 +624,8 @@ class Pipeline:
         own = (fireplace.cache_dir() / "fire_pick" / f"cand_{k}.own").exists()
         self.db.set_setting("fire_hd_choice", str(dst))
         self.db.set_setting("fire_hd_choice_audio", "1" if own else "0")
+        info = fireplace.cache_dir() / "fire_pick" / f"cand_{k}.pid"
+        self.db.set_setting("fire_hd_choice_pid", info.read_text() if info.exists() else "")
         return dst
 
     # (başlık, kapak yazısı, açıklamanın ilk cümlesi): her videoda sıradaki; son kullanılan tekrar gelmez
@@ -789,6 +790,11 @@ class Pipeline:
             thumb = self._thumb_candidates(video_id, d / "image.png", headline, subline, ())
             self.db.update_video(video_id, video_path=str(out), preview_path=str(preview), thumb_path=str(thumb),
                                  status="pending")
+            # yalnızca videoda kullanılan sahne "kullanıldı" sayılır; gösterilip seçilmeyenler havuzda kalır
+            if source := scene.get("source") or (scene["pid"] if scene["pid"] != "chosen" else ""):
+                with self.db.tx() as c:
+                    c.execute("INSERT OR IGNORE INTO stock_used(provider_id, theme, used_at) VALUES (?, ?, ?)",
+                              (source, "fireplace_hd", iso(utcnow())))
             if scene["pid"] == "chosen":
                 Path(scene["loop"]).unlink(missing_ok=True)
                 self.db.set_setting("fire_hd_choice", "")   # aynı şömine ikinci videoda kullanılmaz
@@ -804,13 +810,19 @@ class Pipeline:
         pick = fireplace.cache_dir() / "fire_pick"
         shutil.rmtree(pick, ignore_errors=True)
         pick.mkdir(parents=True)
-        found = self.fire_clips(dest, n=n)
+        shown = {s for s in self.db.get_setting("fire_hd_shown").split(",") if s}
+        found = self.fire_clips(dest, n=n, skip=shown)     # önce daha önce gösterilmeyenler
+        if shown and (not found or not fireplace.is_uhd(found[0]["loop"])):   # hepsi gösterildi: baştan
+            shown = set()
+            found = self.fire_clips(dest, n=n)
+        self.db.set_setting("fire_hd_shown", ",".join(sorted(shown | {c["pid"] for c in found})))
         bed = None
         out = []
         for k, c in enumerate(found, 1):
             cand = pick / f"cand_{k}.mp4"
             shutil.move(c["loop"], cand)
             c = {**c, "loop": cand}
+            (pick / f"cand_{k}.pid").write_text(c["pid"])
             if c["own_audio"]:
                 (pick / f"cand_{k}.own").touch()
             f = dest / f"fire_sample_{k}.mp4"

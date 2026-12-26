@@ -183,7 +183,7 @@ class Bot:
         self.schedule_jobs()
         await self._start_web()
         asyncio.create_task(self._announce_paintings())
-        if self.db.get_setting("fire_hd_samples") != "4k":
+        if self.db.get_setting("fire_hd_samples") != "4k2":
             asyncio.create_task(self._send_fire_samples(first_time=True))
         if self.db.get_setting("xmas_samples_v2") != "1":
             asyncio.create_task(self._send_christmas_samples(first_time=True))
@@ -611,7 +611,7 @@ class Bot:
                         await self.app.bot.send_video(uid, fh, caption=cap, reply_markup=kb,
                                                       read_timeout=120, write_timeout=120)
                 it["file"].unlink(missing_ok=True)
-            self.db.set_setting("fire_hd_samples", "4k")
+            self.db.set_setting("fire_hd_samples", "4k2")
             await self.notify("Beğendiğiniz şömineyi düğmeyle seçin; sıradaki videonun tamamı o şömineyle "
                               "olur: /somine (müziksiz) · /somine muzik · başka örnekler: /somine ornek")
         except Exception as e:  # noqa: BLE001
