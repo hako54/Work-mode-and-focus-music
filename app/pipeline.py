@@ -599,6 +599,12 @@ class Pipeline:
                     loop, own = (fireplace.fire_av_loop(it.path, fireplace.UHD, max_seconds=60) if uhd
                                  else fireplace.fire_av_loop(it.path))
                     it.path.unlink(missing_ok=True)
+                    if self._scene_published(loop):     # kaydı olmasa da daha önce kullanılmış sahne tekrar gelmesin
+                        with self.db.tx() as c:
+                            c.execute("INSERT OR IGNORE INTO stock_used(provider_id, theme, used_at) VALUES (?, ?, ?)",
+                                      (it.provider_id, "fireplace_hd", iso(utcnow())))
+                        loop.unlink(missing_ok=True)
+                        continue
                     out.append({"loop": loop, "own_audio": own, "pid": it.provider_id})
                 except media.MediaError as e:
                     log.warning("Ateş döngüsü yapılamadı (%s): %s", it.provider_id, e)
@@ -606,6 +612,30 @@ class Pipeline:
             shutil.rmtree(dl, ignore_errors=True)
         out.sort(key=lambda c: not c["own_audio"])
         return out
+
+    def _scene_published(self, loop: Path) -> bool:
+        """Bu döngünün karesi son uzun videoların karelerinden biriyle aynı mı (aynı çekim aynı kareyi verir)."""
+        import numpy as np
+        from PIL import Image
+
+        def small(p: Path):
+            return np.asarray(Image.open(p).convert("L").resize((160, 90)), np.float32).ravel()
+        images = [CONFIG.media_dir / f"video_{r['id']}" / "image.png" for r in self.db.query(
+            "SELECT id FROM videos WHERE kind = 'compilation' AND status IN ('pending', 'scheduled', 'published') "
+            "ORDER BY id DESC LIMIT 30")]
+        images = [p for p in images if p.exists()]
+        if not images:
+            return False
+        frame = fireplace.still_frame(fireplace.Background("video", loop), loop.with_name(loop.stem + ".tmp.png"))
+        try:
+            a = small(frame)
+            for p in images:
+                b = small(p)
+                if a.std() > 1 and b.std() > 1 and float(np.corrcoef(a, b)[0, 1]) > 0.97:
+                    return True
+            return False
+        finally:
+            frame.unlink(missing_ok=True)
 
     def chosen_fireplace(self) -> dict | None:
         """/somine ornek'te seçilen şömine (varsa)."""

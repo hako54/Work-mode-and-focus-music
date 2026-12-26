@@ -146,6 +146,25 @@ def test_only_the_used_scene_leaves_the_pool(pipe, tmp_path, monkeypatch):
     assert used() == {"v2"}
 
 
+def test_published_scene_is_recognised_without_a_record(pipe, tmp_path, monkeypatch):
+    a, b = _room(tmp_path / "a.mp4", secs=7), _room(tmp_path / "b.mp4", secs=7, pan=True)
+
+    def fetch(q, dest, used, n, *x, **k):
+        dest.mkdir(parents=True, exist_ok=True)
+        out = []
+        for pid, src in (("v1", a), ("v2", b)):
+            if pid not in used:
+                (dest / f"{pid}.mp4").write_bytes(src.read_bytes())
+                out.append(stock.StockItem(pid, "video", dest / f"{pid}.mp4"))
+        return out[:n]
+    monkeypatch.setattr(stock, "fetch_uhd_fireplaces", fetch)
+    pipe.create_fireplace_long(minutes=1)                      # v1 kullanıldı
+    with pipe.db.tx() as c:
+        c.execute("DELETE FROM stock_used")                    # kaydı silinmiş olsa bile
+    assert [c["pid"] for c in pipe.fire_clips(tmp_path / "s", n=2)] == ["v2"]
+    assert [r["provider_id"] for r in pipe.db.query("SELECT provider_id FROM stock_used")] == ["v1"]
+
+
 def test_free_unused_samples_once(pipe):
     with pipe.db.tx() as c:
         for pid, theme, at in (("v1", "fireplace_hd", "2026-12-20T10:00:00+00:00"),
