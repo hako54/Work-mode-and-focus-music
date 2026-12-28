@@ -188,6 +188,7 @@ songs or copyrighted works. Do not add hashtags; they are appended separately.""
         "publish_roll": "1",          # 08:00 geçtiyse ertesi sabah 08:00'e zamanla
         "thumb_style": "people",      # kapak: people (temaya uygun çift/kadın fotoğrafı) | scene (videodan kare)
         "scene_loop": "auto",         # tek sahne döngüsü: auto | pingpong (ileri-geri) | sequence (çoklu çekim) | loop
+        "localize": "1",              # yüklenen videolara 15 dilde başlık/açıklama (izleyici kendi dilinde görür)
         "fire_long_min_min": "120",   # /somine: 2-3 saatlik yakın plan şömine videosu
         "fire_long_max_min": "180",
         "compilation_new_tracks": "4",  # uzun videoda parça yetmezse (kredi varsa) tekrar yerine bu kadar yeni parça

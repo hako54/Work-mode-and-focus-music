@@ -1,0 +1,75 @@
+"""Çok dilli başlık/açıklama, kar yağan pencereli oda animasyonu, 7/24 canlı yayın komutu."""
+import dataclasses
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from app import fx, livestream, metadata, paintings
+
+
+def test_split_description_keeps_tracklist_and_links():
+    body, tail = metadata.split_description("Warm piano.\n\nTracklist:\n00:00 A\n\n🔔 Subscribe: x")
+    assert body == "Warm piano." and tail.startswith("\n\nTracklist:")
+
+
+def test_localize_uses_claude_and_keeps_tail(monkeypatch):
+    class Resp:
+        stop_reason = "end_turn"
+        parsed_output = metadata.Localizations(items=[
+            metadata.LocalizedText(lang="tr", title="Şömine Başında Caz 🔥", description="Sıcak piyano."),
+            metadata.LocalizedText(lang="xx", title="ignored", description="-")])
+
+    class Client:
+        class messages:  # noqa: N801
+            @staticmethod
+            def parse(**k):
+                assert "Turkish" in k["messages"][0]["content"]
+                return Resp()
+    monkeypatch.setattr(metadata, "_client", lambda: Client())
+    loc = metadata.localize("Jazz by the Fire 🔥", "Warm piano.\n\nTracklist:\n00:00 A")
+    assert list(loc) == ["tr"] and loc["tr"]["title"] == "Şömine Başında Caz 🔥"
+    assert loc["tr"]["description"].endswith("Tracklist:\n00:00 A")       # tracklist çevrilmez, korunur
+
+
+def test_localize_without_key_is_empty(monkeypatch):
+    monkeypatch.setattr(metadata, "_client", lambda: None)
+    assert metadata.localize("t", "d") == {}
+
+
+def _room(path: Path) -> Path:
+    a = np.zeros((540, 960, 3), np.float32)
+    a[...] = (0.45, 0.30, 0.18)                        # sıcak oda
+    a[60:330, 420:900] = (0.72, 0.75, 0.80)            # kar yağan pencere (serin gri)
+    a[380:460, 150:260] = (1.0, 0.6, 0.2)              # şömine ateşi
+    Image.fromarray((a * 255).astype(np.uint8)).save(path)
+    return path
+
+
+def test_indoor_masks_put_snow_in_window_and_flicker_on_fire(tmp_path):
+    outside, fire = fx.indoor_masks(_room(tmp_path / "room_1.png"))
+    assert outside[150:250, 500:800].mean() > 0.8 and outside[400:500, 0:300].mean() < 0.1
+    assert fire[400:440, 170:240].mean() > 0.5 and fire[100:200, 500:800].mean() < 0.05
+    out = fx.painting_loop(tmp_path / "room_1.png", tmp_path / "loop.mp4", (640, 360), length=3.0, indoor=True)
+    assert out.exists()
+    assert paintings.is_room(tmp_path / "room_1.png") and not paintings.is_room(tmp_path / "village.png")
+
+
+def test_rooms_need_stability_key(tmp_path, monkeypatch):
+    import app.pipeline as pl
+    from app.db import Database
+    monkeypatch.setattr(pl, "CONFIG", dataclasses.replace(pl.CONFIG, stability_api_key=""))
+    with pytest.raises(ValueError, match="STABILITY"):
+        pl.Pipeline(Database(tmp_path / "x.db")).make_rooms(1)
+
+
+def test_livestream_command_and_key(monkeypatch, tmp_path):
+    monkeypatch.delenv("YOUTUBE_STREAM_KEY", raising=False)
+    with pytest.raises(ValueError, match="YOUTUBE_STREAM_KEY"):
+        livestream.LiveStream().start(tmp_path / "v.mp4")
+    cmd = livestream.build_cmd(Path("/d/live.mp4"), None, "abcd-1234")
+    assert cmd[cmd.index("-c:v") + 1] == "copy" and "-stream_loop" in cmd and "0:a:0" in cmd
+    assert cmd[-1] == "rtmp://a.rtmp.youtube.com/live2/abcd-1234"
+    with_bed = livestream.build_cmd(Path("/d/live.mp4"), Path("/d/fire.m4a"), "k")
+    assert "1:a:0" in with_bed and with_bed.count("-stream_loop") == 2

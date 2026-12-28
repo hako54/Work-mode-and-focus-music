@@ -227,6 +227,22 @@ class YouTube:
         ).execute()
         return res["id"]
 
+    def set_localizations(self, video_id: str, localized: dict[str, dict[str, str]],
+                          default_language: str = "en") -> None:
+        """Videoya diller için başlık/açıklama ekle (izleyici kendi dilinde görür)."""
+        res = self.api.videos().list(part="snippet,localizations", id=video_id).execute()
+        items = res.get("items", [])
+        if not items:
+            return
+        sn = items[0]["snippet"]
+        snippet = {"title": sn["title"], "description": sn.get("description", ""),
+                   "categoryId": sn.get("categoryId", MUSIC_CATEGORY), "tags": sn.get("tags", []),
+                   "defaultLanguage": default_language}
+        locs = dict(items[0].get("localizations") or {})
+        locs.update(localized)
+        self.api.videos().update(part="snippet,localizations",
+                                 body={"id": video_id, "snippet": snippet, "localizations": locs}).execute()
+
     def add_to_playlist(self, playlist_id: str, video_id: str) -> None:
         try:
             self.api.playlistItems().insert(

@@ -212,15 +212,82 @@ def light_points(image: Path, n: int = 320, seed: int = 3) -> np.ndarray:
     return np.stack([xs[idx], ys[idx]], axis=1).astype(np.float32)
 
 
+def _image_layer(image: Path) -> np.ndarray:
+    """Resmi tablo katmanı boyutuna (kapla + ortadan kırp) getir: 0..1 RGB."""
+    from PIL import Image
+    im = Image.open(image).convert("RGB")
+    W, H = im.size  # noqa: N806
+    scale = max(PAINT_W / W, PAINT_H / H)
+    im = im.resize((round(W * scale), round(H * scale)))
+    left, top = (im.width - PAINT_W) // 2, (im.height - PAINT_H) // 2
+    return np.asarray(im.crop((left, top, left + PAINT_W, top + PAINT_H)), dtype=np.float32) / 255.0
+
+
+def _blur2d(a: np.ndarray, r: int) -> np.ndarray:
+    from PIL import Image, ImageFilter
+    im = Image.fromarray((np.clip(a, 0, 1) * 255).astype(np.uint8))
+    return np.asarray(im.filter(ImageFilter.GaussianBlur(r)), dtype=np.float32) / 255.0
+
+
+def indoor_masks(image: Path) -> tuple[np.ndarray, np.ndarray]:
+    """İç mekân sahnesi: (pencere/dışarı maskesi, ateş maskesi). Dışarısı serin-gri karlı, içerisi sıcak tonlu;
+    ateş en sıcak ve en parlak bölge. Kar yalnız pencerede yağar, ateş yerinde titrer."""
+    a = _image_layer(image)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    lum = a.mean(axis=2)
+    # dışarısı resmin en serin (mavi/gri, az sarı) ve aydınlık bölümü: eşik resme göre (sıcak renk filtresi olsa da)
+    cool = b - r
+    cand = lum > 0.28
+    thr = np.percentile(cool[cand], 60) if cand.any() else 1.0
+    outside = (cand & (cool >= thr) & (np.abs(r - g) < 0.12)).astype(np.float32)
+    outside = np.clip((_blur2d(outside, 12) - 0.35) * 3.0, 0, 1)      # pencere gibi bütün bölgeler
+    fire = ((r > 0.82) & (g > 0.35) & (g < 0.85) & (b < 0.45) & (r - b > 0.4)).astype(np.float32)
+    fire = np.clip(_blur2d(fire, 3) * 2.0, 0, 1)
+    return outside, fire
+
+
+class _IndoorField:
+    """İç mekân katmanı: pencerede kar + ateş titremesi + ağaç/mum pırıltısı (periyodik, dikişsiz)."""
+
+    def __init__(self, image: Path, L: float, seed: int):
+        self.outside, self.fire = indoor_masks(image)
+        self.snow = _Particles("xmas_snow", L, seed, size=(PAINT_W, PAINT_H))            # yalnız kar
+        self.sparkle = _Particles("xmas_snow", L, seed + 1, size=(PAINT_W, PAINT_H),
+                                  lights=light_points(image))                          # yalnız pırıltı
+        self.sparkle.n = 0
+        rng = np.random.default_rng(seed)
+        self.L = L
+        # ateş titremesi: iki yumuşak gürültü alanı, döngüde tam sayı kez salınan ağırlıklarla
+        self.n1 = _blur2d(rng.random((PAINT_H, PAINT_W)).astype(np.float32), 4)
+        self.n2 = _blur2d(rng.random((PAINT_H, PAINT_W)).astype(np.float32), 4)
+        self.k = rng.integers(9, 17, 3)
+        self.ph = rng.uniform(0, 2 * math.pi, 3)
+
+    def frame(self, t: float) -> np.ndarray:
+        snow = self.snow.frame(t).astype(np.float32) / 255.0 * self.outside    # kar yalnız pencerenin dışında
+        sparkle = self.sparkle.frame(t).astype(np.float32) / 255.0
+        tau = 2 * math.pi * t / self.L
+        w1 = 0.5 + 0.5 * math.sin(self.k[0] * tau + self.ph[0])
+        w2 = 0.5 + 0.5 * math.sin(self.k[1] * tau + self.ph[1])
+        glow = 0.5 + 0.5 * math.sin(self.k[2] * tau + self.ph[2])
+        flicker = self.fire * (0.10 + 0.22 * (w1 * self.n1 + w2 * self.n2) + 0.06 * glow)
+        out = np.maximum(np.maximum(snow, flicker), sparkle)
+        return (np.clip(out, 0, 1) * 255).astype(np.uint8)
+
+
 def painting_loop(image: Path, out: Path, size: tuple[int, int] = (1920, 1080), length: float | None = None,
-                  snow: bool = True, seed: int = 7) -> Path:
-    """Tablo gibi duran sahne: kamera sabit, yalnızca kar yağar ve ışıklar pırıldar (dikişsiz döngü)."""
+                  snow: bool = True, seed: int = 7, indoor: bool = False) -> Path:
+    """Tablo gibi duran sahne: kamera sabit, yalnızca kar yağar ve ışıklar pırıldar (dikişsiz döngü).
+
+    indoor: kar yağan pencereli oda — kar yalnız pencerede, ateş yerinde titrer."""
     w, h = size
     L = round((length or PAINTING_LOOP_SEC) * media.FPS) / media.FPS
-    lights = light_points(image)
-    field = _Particles("xmas_snow", L, seed, size=(PAINT_W, PAINT_H), lights=lights)
-    if not snow:
-        field.n = 0
+    if indoor:
+        field = _IndoorField(image, L, seed)
+    else:
+        field = _Particles("xmas_snow", L, seed, size=(PAINT_W, PAINT_H), lights=light_points(image))
+        if not snow:
+            field.n = 0
     chain = (f"[0:v]fps={media.FPS},{_fit(size)},format=gbrp[base];"
              f"[1:v]fps={media.FPS},scale={w}:{h}:flags=bicubic,format=gbrp,"
              "colorchannelmixer=rr=1.0:gg=0.96:bb=0.86[parts];"

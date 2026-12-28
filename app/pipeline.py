@@ -441,8 +441,14 @@ class Pipeline:
                               "VALUES (?, ?, ?, ?)", (video_id, r["id"], pos, s0))
             loop = None
             scene_text = SCENES["christmas"].text
+            var0 = self.xmas_variant(variant) if real else None
+            if var0 == "room" and paintings.rooms():   # kar yağan pencereli oda: tablo + animasyon
+                real, imgs, loops = False, paintings.rooms(), [paintings.loop_for(p, (1920, 1080))
+                                                               for p in paintings.rooms()]
+                scene_text = XMAS_TEXT["room"]
+                variant = "room"
             if real:
-                var = self.xmas_variant(variant)
+                var = var0 or self.xmas_variant(variant)
                 progress(f"🎄 Gerçek çekimler indiriliyor: {XMAS_LABEL[var]} (aynı çekimden, 12 çekim)")
                 loop = self._real_loop(d, XMAS_VARIANTS[var], rng, n=12, theme_key="christmas", variant=var)
                 scene_text = XMAS_TEXT[var]
@@ -834,6 +840,19 @@ class Pipeline:
             raise
         return video_id
 
+    def make_rooms(self, n: int = 4, progress: Progress = _noop) -> list[Path]:
+        """Yapay zeka ile n özgün 'kar yağan pencereli şömineli oda' görseli (Stability anahtarı gerekir)."""
+        if not CONFIG.stability_api_key:
+            raise ValueError("Railway'e STABILITY_API_KEY eklenmeli (platform.stability.ai, görsel başına birkaç sent).")
+        out = []
+        start = len(paintings.rooms())
+        for i in range(n):
+            progress(f"🏡 Oda görseli {i + 1}/{n} çiziliyor")
+            img = paintings.make_room(start + i, seed=random.randint(1, 2**31))
+            if img:
+                out.append(img)
+        return out
+
     def fire_samples(self, dest: Path, n: int = 4) -> list[dict]:
         """Telegram için örnekler (20 sn): her biri seçilebilir aday olarak saklanır (fire_pick/cand_k.mp4)."""
         dest.mkdir(parents=True, exist_ok=True)
@@ -959,6 +978,9 @@ class Pipeline:
                 if kind == "painting":
                     ok = attempt(f"🎨 {theme.emoji} Tablo sahnesi hazırlanıyor (kar + pırıltı)",
                                  lambda: self._build_painting(video_id, rng))
+                elif kind == "room":
+                    ok = attempt(f"🏡 {theme.emoji} Şömineli oda sahnesi hazırlanıyor (pencerede kar, ateş)",
+                                 lambda: self._build_painting(video_id, rng, rooms_only=True))
                 elif kind == "own":
                     ok = attempt(f"🎥 {theme.emoji} Kendi videon sinematik işleniyor",
                                  lambda: self._build_own(video_id, theme, rng))
@@ -990,9 +1012,13 @@ class Pipeline:
         scene = self._make_track_image(self.db.video(video_id)["track_id"], style, rng)
         return theme.scene if theme else scene
 
-    def _build_painting(self, video_id: int, rng: random.Random) -> bool:
+    def _build_painting(self, video_id: int, rng: random.Random, rooms_only: bool = False) -> bool:
         """Tablo gibi sahne: kamera sabit, kar yağar, ışıklar pırıldar (kendi tablo kütüphanen)."""
-        img = paintings.pick(rng, avoid=self.db.get_setting("last_painting"))
+        if rooms_only:
+            pool = [p for p in paintings.rooms() if p.name != self.db.get_setting("last_painting")] or paintings.rooms()
+            img = rng.choice(pool) if pool else None
+        else:
+            img = paintings.pick(rng, avoid=self.db.get_setting("last_painting"))
         if img is None:
             return False
         d = self._dir(f"video_{video_id}")
@@ -1031,7 +1057,8 @@ class Pipeline:
             return ["painting", people]
         plan: list[str] = []
         if theme.key == "christmas" and self.db.get_setting("xmas_visual") != "painting":
-            # gerçek çekim: Hallstatt / Alp köyü sokakları, göz hizasında yürüyormuş gibi (insan aranmaz)
+            if paintings.rooms() and self.xmas_variant() == "room":
+                return ["room", "stock"]          # yapay zeka oda sahnesi (kar pencerede, ateş titrer)
             return ["stock", *(["painting"] if paintings.paintings() else [])]
         if theme.key in PAINTING_THEMES and paintings.paintings():
             plan.append("painting")
@@ -2216,6 +2243,7 @@ class Pipeline:
                         self._add_to_playlists(yt, row, yid)
                     except Exception as e:  # noqa: BLE001 — ör. YouTube 429 hız sınırı: video yine de yüklendi
                         log.warning("Playlist'e eklenemedi (%s): %s", yid, e)
+                    self._localize(yt, row, yid, description)
                     ref = row["ref_video_id"] if "ref_video_id" in row.keys() else None
                     src = self.db.video(ref) if ref else None
                     if src is not None and src["youtube_id"]:
@@ -2231,6 +2259,34 @@ class Pipeline:
                     self.db.update_video(row["id"], status="pending", error=str(e)[:1000])
                 raise
         return ids
+
+    def _localize(self, yt, row, yid: str, description: str) -> bool:
+        """Yüklenen videoya 15 dilde başlık/açıklama ekle (ayar: localize=1). Hata yüklemeyi bozmaz."""
+        if self.db.get_setting("localize") == "0":
+            return False
+        try:
+            loc = metadata.localize(row["title"] or "", description or row["description"] or "")
+            if loc:
+                yt.set_localizations(yid, loc)
+                self.db.set_setting(f"localized:{yid}", str(len(loc)))
+                return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("Çeviriler eklenemedi (%s): %s", yid, e)
+        return False
+
+    def localize_existing(self, progress: Progress = _noop, limit: int = 40) -> int:
+        """Daha önce yüklenmiş videolara (çevirisi olmayanlara) çok dilli başlık/açıklama ekle."""
+        from .youtube import YouTube
+        yt = YouTube()
+        rows = [r for r in self.db.query("SELECT * FROM videos WHERE youtube_id IS NOT NULL AND youtube_id NOT LIKE "
+                                         "'dryrun%' AND status IN ('scheduled', 'published') ORDER BY id DESC")
+                if not self.db.get_setting(f"localized:{r['youtube_id']}")][:limit]
+        done = 0
+        for k, r in enumerate(rows, 1):
+            progress(f"🌍 {k}/{len(rows)} çevriliyor: {(r['title'] or '')[:50]}")
+            if self._localize(yt, r, r["youtube_id"], r["description"] or ""):
+                done += 1
+        return done
 
     @staticmethod
     def _already_on_channel(yt, title: str) -> str | None:

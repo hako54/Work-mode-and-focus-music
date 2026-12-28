@@ -18,7 +18,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import fireplace, firesound, media, metadata, paintings, profiles, rainsound, stock, youtube
+from . import fireplace, firesound, livestream, media, metadata, paintings, profiles, rainsound, stock, youtube
 from .config import CONFIG
 from .db import Database, parse_iso, utcnow
 from .media import fmt_ts
@@ -54,6 +54,9 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
+/canli baslat | durdur | durum – 7/24 şömine canlı yayını
+/oda [n] – yapay zeka ile kar yağan pencereli şömineli oda sahneleri (kar pencerede yağar, ateş titrer)
+/cevir – yüklenmiş videolara 15 dilde başlık/açıklama ekle (yenilere otomatik)
 /somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
 /noel sokak | oda – 1) süslü evler, karlı sokaklar  2) şömineli süslü oda, dışarıda kar
 /noel ornek [oda|sokak] – iki seçeneğin örnek videoları
@@ -112,6 +115,7 @@ class Bot:
         self.pipe = Pipeline(db)
         self.tz = ZoneInfo(CONFIG.timezone)
         self.busy = asyncio.Lock()
+        self.live = livestream.LiveStream()
         # concurrent_updates: uzun süren bir komut (ör. /arkaplan yenile) diğer komutları bekletmesin;
         # ağır işler yine self.busy kilidiyle sırayla çalışır.
         self.app = (Application.builder().token(CONFIG.telegram_token).post_init(self._post_init)
@@ -132,7 +136,7 @@ class Bot:
             "demo": self.cmd_generate, "mix": self.cmd_demo, "parcalar": self.cmd_tracks, "temalar": self.cmd_themes,
             "kullanilan": self.cmd_used, "dinle": self.cmd_listen, "seriler": self.cmd_series,
             "video": self.cmd_video_link, "yogun": self.cmd_boost,
-            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "yagmursesi": self.cmd_rain_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "somine": self.cmd_fireplace, "tablo": self.cmd_painting, "noel": self.cmd_christmas, "devam": self.cmd_continuation,
+            "kapakornek": self.cmd_cover_examples, "arkaplan": self.cmd_backgrounds, "atessesi": self.cmd_fire_sound, "yagmursesi": self.cmd_rain_sound, "youtube": self.cmd_youtube, "hepsiniyukle": self.cmd_upload_all, "kopyalar": self.cmd_duplicates, "benzer": self.cmd_similar, "canli": self.cmd_live, "oda": self.cmd_rooms, "cevir": self.cmd_localize, "somine": self.cmd_fireplace, "tablo": self.cmd_painting, "noel": self.cmd_christmas, "devam": self.cmd_continuation,
         }
         for name, fn in cmds.items():
             self.app.add_handler(CommandHandler(name, fn, filters=admin))
@@ -182,6 +186,13 @@ class Bot:
         self._recover()
         self.schedule_jobs()
         await self._start_web()
+        if self.db.get_setting("live_on") == "1":   # yeniden başlatmada canlı yayın kaldığı yerden sürer
+            try:
+                v, a = self.db.get_setting("live_video"), self.db.get_setting("live_audio")
+                if v and Path(v).exists():
+                    self.live.start(Path(v), Path(a) if a and Path(a).exists() else None)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Canlı yayın sürdürülemedi: %s", e)
         asyncio.create_task(self._announce_paintings())
         if self.db.get_setting("fire_hd_samples") != "4k2":
             asyncio.create_task(self._send_fire_samples(first_time=True))
@@ -617,6 +628,83 @@ class Bot:
         except Exception as e:  # noqa: BLE001
             log.warning("Şömine örnekleri gönderilemedi: %s", e)
             await self.notify(f"⚠️ Şömine örnekleri hazırlanamadı: {html.escape(str(e)[:300])}")
+
+    async def cmd_live(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """/canli [baslat|durdur|durum]: 7/24 şömine canlı yayını (seçili şömine + kendi çıtırtısı)."""
+        arg = (ctx.args[0].lower() if ctx.args else "durum")
+        if arg in ("durdur", "kapat", "stop"):
+            await asyncio.to_thread(self.live.stop)
+            self.db.set_setting("live_on", "0")
+            await update.message.reply_text("⏹ Canlı yayın durduruldu.")
+            return
+        if arg in ("baslat", "başlat", "ac", "aç", "start"):
+            if not livestream.stream_key():
+                await update.message.reply_html(
+                    "🔑 Önce yayın anahtarı lazım:\n1) YouTube Studio → <b>Oluştur → Canlı yayına geç</b> (ilk kez "
+                    "açılıyorsa YouTube 24 saat bekletir)\n2) <b>Yayın</b> sekmesinde <b>Yayın anahtarı</b>'nı kopyalayın"
+                    "\n3) Railway → romance-bot → <b>Variables</b> → <code>YOUTUBE_STREAM_KEY</code> adıyla ekleyin "
+                    "(sohbete yazmayın)\n4) Bot yeniden başlayınca /canli baslat")
+                return
+            await update.message.reply_text("🔴 Canlı yayın hazırlanıyor (şömine döngüsü + çıtırtı)…")
+            try:
+                video, audio = await self.run_heavy("canlı yayın", lambda progress: self._live_source())
+                await asyncio.to_thread(self.live.start, video, audio)
+            except Exception as e:  # noqa: BLE001
+                await update.message.reply_text(f"⚠️ Canlı yayın başlatılamadı: {str(e)[:300]}")
+                return
+            self.db.set_setting("live_on", "1")
+            self.db.set_setting("live_video", str(video))
+            self.db.set_setting("live_audio", str(audio) if audio else "")
+            await update.message.reply_text(
+                "🔴 Yayın gönderiliyor. YouTube Studio → Canlı yayın ekranında 10-30 sn içinde görüntü gelir; "
+                "başlığı/açıklamayı orada bir kez yazın (ör. 'Cozy Fireplace 🔥 24/7 Crackling Fire Sounds'). "
+                "Durdurmak: /canli durdur")
+            return
+        await update.message.reply_text(f"📡 Canlı yayın: {self.live.status()}"
+                                        + (f"\nSon hata: {self.live.last_error[-200:]}" if self.live.last_error else ""))
+
+    def _live_source(self) -> tuple[Path, Path | None]:
+        """Canlı yayın kaynağı: seçili (ya da en iyi) şömine döngüsü; kendi sesi yoksa gerçek çıtırtı kaydı."""
+        scene = self.pipe.chosen_fireplace()
+        if scene is None:
+            found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1)
+            if not found:
+                raise ValueError("Uygun şömine çekimi bulunamadı; /somine ornek ile bir şömine seçin.")
+            scene = found[0]
+        live_dir = CONFIG.data_dir / "live"
+        live_dir.mkdir(parents=True, exist_ok=True)
+        video = live_dir / "live.mp4"
+        shutil.copyfile(scene["loop"], video)
+        audio = None
+        if not scene["own_audio"]:
+            audio = live_dir / "live_audio.m4a"
+            shutil.copyfile(fireplace.ambience_bed(), audio)
+        return video, audio
+
+    async def cmd_rooms(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """/oda [n]: yapay zeka ile n 'kar yağan pencereli şömineli oda' sahnesi çiz ve önizlemesini gönder."""
+        n = int(ctx.args[0]) if ctx.args and ctx.args[0].isdigit() else 4
+        n = max(1, min(n, 8))
+        await update.message.reply_text(f"🏡 {n} oda sahnesi çiziliyor (Stability AI), sonra kar + ateş "
+                                        "animasyonuyla önizlemeleri gelecek…")
+        try:
+            imgs = await self.run_heavy("oda sahneleri", lambda progress: self.pipe.make_rooms(n, progress))
+        except Exception as e:  # noqa: BLE001
+            await update.message.reply_text(f"⚠️ {str(e)[:300]}")
+            return
+        for img in imgs:
+            await self._painting_preview(update.message, img)
+        await update.message.reply_text("Noel/kış videolarının 'oda' seçeneğinde bu sahneler kullanılacak: "
+                                        "/noel oda · beğenmediğinizi silmek: /tablo sil <ad>")
+
+    async def cmd_localize(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """/cevir: daha önce yüklenen videolara 15 dilde başlık/açıklama ekle."""
+        await update.message.reply_text("🌍 Yüklenmiş videolara 15 dilde başlık ve açıklama ekleniyor…")
+        try:
+            n = await self.run_heavy("çeviriler", lambda progress: self.pipe.localize_existing(progress))
+            await update.message.reply_text(f"✅ {n} videoya çeviriler eklendi. Yeni videolara otomatik eklenecek.")
+        except Exception as e:  # noqa: BLE001
+            await update.message.reply_text(f"⚠️ Çeviriler eklenemedi: {str(e)[:300]}")
 
     async def cmd_similar(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """/benzer <YouTube linki | #numara | başlıktan kelime>: beğenilen videonun benzeri (yeni parça)."""

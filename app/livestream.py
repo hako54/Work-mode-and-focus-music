@@ -1,0 +1,95 @@
+"""7/24 YouTube canlı yayını: hazır bir döngüyü (ör. şömine + kendi çıtırtısı) sonsuza kadar RTMP ile gönderir.
+
+Görüntü yeniden kodlanmaz (-c:v copy): sunucu neredeyse hiç zorlanmaz. Ses AAC'ye çevrilir. ffmpeg düşerse
+kendiliğinden yeniden başlar. Yayın anahtarı Railway'de YOUTUBE_STREAM_KEY değişkeninde durur.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+RTMP_URL = "rtmp://a.rtmp.youtube.com/live2"
+
+
+def stream_key() -> str:
+    return os.environ.get("YOUTUBE_STREAM_KEY", "").strip()
+
+
+def build_cmd(video: Path, audio: Path | None, key: str) -> list[str]:
+    """Döngü videosu (kendi sesiyle ya da ayrı ses döngüsüyle) -> YouTube RTMP."""
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1", "-i", str(video)]
+    if audio is not None:
+        cmd += ["-stream_loop", "-1", "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0"]
+    else:
+        cmd += ["-map", "0:v:0", "-map", "0:a:0"]
+    cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2",
+            "-f", "flv", f"{RTMP_URL}/{key}"]
+    return cmd
+
+
+class LiveStream:
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.thread: threading.Thread | None = None
+        self.stop_flag = threading.Event()
+        self.video: Path | None = None
+        self.audio: Path | None = None
+        self.started_at: float | None = None
+        self.restarts = 0
+        self.last_error = ""
+
+    @property
+    def running(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def start(self, video: Path, audio: Path | None = None) -> None:
+        key = stream_key()
+        if not key:
+            raise ValueError("Railway'e YOUTUBE_STREAM_KEY eklenmeli (YouTube Studio → Canlı yayına geç → Yayın → "
+                             "Yayın anahtarı).")
+        self.stop()
+        self.video, self.audio = video, audio
+        self.stop_flag.clear()
+        self.restarts = 0
+        self.started_at = time.time()
+        self.thread = threading.Thread(target=self._run, args=(key,), daemon=True)
+        self.thread.start()
+
+    def _run(self, key: str) -> None:
+        while not self.stop_flag.is_set():
+            cmd = build_cmd(self.video, self.audio, key)
+            log.info("Canlı yayın başlıyor: %s", self.video.name if self.video else "?")
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            _, err = self.proc.communicate()
+            if self.stop_flag.is_set():
+                break
+            self.last_error = (err or b"").decode(errors="replace")[-400:]
+            self.restarts += 1
+            log.warning("Canlı yayın koptu (%d. kez), 10 sn sonra yeniden: %s", self.restarts, self.last_error)
+            self.stop_flag.wait(10)
+
+    def stop(self) -> None:
+        self.stop_flag.set()
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        if self.thread:
+            self.thread.join(timeout=15)
+        self.thread = None
+        self.proc = None
+
+    def status(self) -> str:
+        if not self.running:
+            return "kapalı"
+        up = int(time.time() - (self.started_at or time.time()))
+        return (f"yayında: {self.video.name if self.video else '?'} · {up // 3600} sa {up % 3600 // 60} dk"
+                + (f" · {self.restarts} kez yeniden bağlandı" if self.restarts else ""))

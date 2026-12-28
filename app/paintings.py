@@ -85,13 +85,49 @@ def remove(name: str) -> bool:
 def loop_for(image: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
     """Resmin (önbellekli) kar + pırıltı döngüsü."""
     w, h = size
-    key = hashlib.sha1(f"{image.name}:{image.stat().st_size}:{w}x{h}:v2".encode()).hexdigest()[:12]
+    indoor = is_room(image)
+    key = hashlib.sha1(f"{image.name}:{image.stat().st_size}:{w}x{h}:v2:{indoor}".encode()).hexdigest()[:12]
     out = fireplace.cache_dir() / f"paint_{key}.mp4"
     if out.exists():
         out.touch()
         return out
-    fx.painting_loop(image, out, size)
+    fx.painting_loop(image, out, size, indoor=indoor)
     return out
+
+
+def is_room(image: Path) -> bool:
+    """Kar yağan pencereli oda sahnesi mi (kar yalnız pencerede, ateş titrer)."""
+    return image.name.startswith("room_")
+
+
+def rooms() -> list[Path]:
+    return [p for p in paintings() if is_room(p)]
+
+
+ROOM_PROMPTS = (
+    "cozy wooden cabin living room at night, a large window showing heavy snowfall over a snowy village with warm "
+    "glowing windows, a black wood stove with a crackling fire, a Christmas tree with warm fairy lights, candles, "
+    "cream sofa with knitted blankets, coffee cups on a round table",
+    "cozy living room at night, a stone fireplace with a crackling fire on the right, floor-to-ceiling windows with "
+    "gentle snowfall over snowy trees and street lamps, a glowing Christmas tree, fairy lights, candles, plush "
+    "armchair and blankets, books and a teapot on a wooden table",
+    "cozy cabin interior in winter night, a cast iron stove with a warm fire, big panoramic window with falling snow "
+    "and a snowy forest with distant cabin lights, string lights along the beams, a decorated Christmas tree, "
+    "candles, soft cushions, hot cocoa",
+    "cozy reading nook by a large snowy window at night, a small fireplace with flames, snow falling over a quiet "
+    "village with lantern-lit houses, Christmas garland with warm lights, candles, wool blankets, a cup of tea",
+)
+ROOM_STYLE = (", photorealistic, warm cinematic lighting, wide angle, highly detailed, peaceful and inviting, "
+              "no people, no text, no logos")
+
+
+def make_room(index: int, seed: int | None = None) -> Path | None:
+    """Yapay zeka ile özgün kar yağan pencereli şömineli oda görseli (Stability). Anahtar yoksa None."""
+    from . import visuals
+    prompt = ROOM_PROMPTS[index % len(ROOM_PROMPTS)] + ROOM_STYLE
+    out = paint_dir() / f"room_{index}_{seed or 0}.png"
+    img = visuals.generate_image(prompt, out, "16:9", seed=seed, fallback=False)
+    return img
 
 
 def pick(rng: random.Random, avoid: str | None = None) -> Path | None:

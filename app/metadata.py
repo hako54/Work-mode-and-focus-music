@@ -206,6 +206,62 @@ def _clean(meta: VideoMeta) -> VideoMeta:
                                    "description": meta.description.replace("<", "").replace(">", "")})
 
 
+# YouTube'da yerel başlık/açıklama: izleyici kendi dilinde görür (aramada ve önerilerde o ülkede de çıkar)
+LOCALES = {"tr": "Turkish", "de": "German", "es": "Spanish", "pt": "Portuguese (Brazil)", "fr": "French",
+           "it": "Italian", "ja": "Japanese", "ko": "Korean", "ru": "Russian", "pl": "Polish", "nl": "Dutch",
+           "id": "Indonesian", "vi": "Vietnamese", "ar": "Arabic", "hi": "Hindi"}
+
+
+class LocalizedText(BaseModel):
+    lang: str = Field(description="language code exactly as given")
+    title: str = Field(description="translated title, natural and appealing, max 95 characters, keep emojis")
+    description: str = Field(description="translated description body, keep line breaks, bullets and emojis")
+
+
+class Localizations(BaseModel):
+    items: list[LocalizedText]
+
+
+def split_description(desc: str) -> tuple[str, str]:
+    """Açıklamayı çevrilecek gövde ve olduğu gibi kalacak kuyruk (tracklist, linkler, hashtag'ler) olarak ayır."""
+    for marker in ("\n\nTracklist:", "\n\n▶️", "\n\n🎧 Part II", "\n\n🔔 Subscribe", "\n\nFootage:",
+                   "\n\nMusic is composed"):
+        i = desc.find(marker)
+        if i > 0:
+            return desc[:i], desc[i:]
+    return desc, ""
+
+
+def localize(title: str, description: str, langs: dict[str, str] | None = None) -> dict[str, dict[str, str]]:
+    """Başlık ve açıklama gövdesini birçok dile çevir (Claude). Döner: {dil: {title, description}}; yoksa {}."""
+    client = _client()
+    if not client:
+        return {}
+    langs = langs or LOCALES
+    body, tail = split_description(description)
+    prompt = ("Translate this YouTube title and description for viewers in each language below. Keep it natural "
+              "and attractive like a native creator would write it (not literal), keep emojis, the '|' separator, "
+              "durations like '2 Hours' translated naturally, and keep music/genre words people search for. "
+              "Do not add or remove information.\n\nLanguages: "
+              + ", ".join(f"{k} = {v}" for k, v in langs.items())
+              + f"\n\nTITLE:\n{title}\n\nDESCRIPTION:\n{body}")
+    try:
+        resp = client.messages.parse(model=CONFIG.claude_model, max_tokens=16000, output_config={"effort": "low"},
+                                     messages=[{"role": "user", "content": prompt}], output_format=Localizations)
+    except anthropic.APIError as e:
+        log.warning("Çeviri yapılamadı: %s", e)
+        return {}
+    if resp.stop_reason == "refusal" or not resp.parsed_output:
+        return {}
+    out = {}
+    for it in resp.parsed_output.items:
+        if it.lang in langs and it.title.strip():
+            t = it.title.replace("<", "").replace(">", "").strip()
+            out[it.lang] = {"title": shorten(t, 100),
+                            "description": (it.description.replace("<", "").replace(">", "").strip() + tail)[:4900]}
+    return out
+
+
 def shorten(text: str, limit: int) -> str:
     """Metni kelime ortasından kesmeden kısalt (gerekirse '…' ekle)."""
     text = " ".join(text.split())
