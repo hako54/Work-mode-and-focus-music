@@ -476,8 +476,12 @@ class Pipeline:
                                      scene_text,
                                      self.recent_titles(), series_key=lead.key, focus=focus,
                                      theme_key="christmas", theme_label="Christmas Village",
-                                     extra="Cozy Christmas music video: a painted snowy Christmas village at night, "
-                                           "snow gently falling and fairy lights twinkling. Mention Christmas in the title.")
+                                     extra="Cozy Christmas music video: a snowy Christmas scene, snow gently falling "
+                                           "and lights twinkling. Write the title as an inviting little scene, like a "
+                                           "short story moment (e.g. a walk through a snowy town, a seat in a glowing "
+                                           "Christmas cafe, a quiet street by an old bookshop), then the music words "
+                                           "('Soft Winter Jazz', 'Cozy Piano') and the ambience. Mention Christmas or "
+                                           "winter. Original wording only.")
             title = meta.title
             if "christmas" not in title.lower():
                 hook = "Cozy Christmas"

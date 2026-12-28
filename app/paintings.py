@@ -135,3 +135,25 @@ def pick(rng: random.Random, avoid: str | None = None) -> Path | None:
     if len(pool) > 1 and avoid:
         pool = [p for p in pool if p.name != avoid] or pool
     return rng.choice(pool) if pool else None
+
+
+STREET_PROMPTS = (
+    "a snowy New England-style small town street at night, glowing Christmas cafe with warm windows, wreaths, "
+    "garlands and red bows, old brick houses with fairy lights, vintage street lamps, snow-covered trees",
+    "a winding snowy lane into a quiet village at Christmas, white picket fences with garlands and lanterns, a lit "
+    "church steeple, houses with warm glowing windows, a decorated Christmas tree by a little shop",
+    "a cozy Christmas bookshop and cafe on a snowy old street at night, arched windows glowing warm, garlands, a bench "
+    "under a lamp post, trees wrapped in golden lights, gentle snowfall",
+    "a glowing Christmas cafe beside a frozen pond in a snowy village at night, string lights, wreaths, warm windows, "
+    "snow-covered trees with fairy lights, lanterns along the water",
+)
+STREET_STYLE = (", detailed painterly illustration, warm golden lights, soft falling snow, magical and peaceful, "
+                "wide 16:9 composition, no people, no text, no logos")
+
+
+def make_street(index: int, seed: int | None = None) -> Path | None:
+    """Yapay zeka ile özgün karlı Noel kasabası tablosu (Stability). Anahtar yoksa None."""
+    from . import visuals
+    prompt = STREET_PROMPTS[index % len(STREET_PROMPTS)] + STREET_STYLE
+    out = paint_dir() / f"christmas_ai_{index}_{seed or 0}.png"
+    return visuals.generate_image(prompt, out, "16:9", seed=seed, fallback=False)

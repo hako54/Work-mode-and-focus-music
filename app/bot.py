@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+import random
 import re
 import secrets
 from urllib.parse import parse_qs, urlparse
@@ -60,7 +61,7 @@ HELP_PRODUCTION = {
 /somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
 /noel sokak | oda – 1) süslü evler, karlı sokaklar  2) şömineli süslü oda, dışarıda kar
 /noel ornek [oda|sokak] – iki seçeneğin örnek videoları
-/tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
+/tablo uret [n] – yapay zeka ile yeni Noel kasabası tabloları · /tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
 /yogun [gün] – o kadar gün günde 2 video (önce hazır parçalar) · /yogun kapat
 /kapakornek [tema] [seri] – örnek kapaklar (çift/kadın fotoğraflı, kredisiz)
 /mix [dk] – tamamı yeni parçalardan uzun mix (çok kredi harcar)
@@ -523,6 +524,20 @@ class Bot:
             ok = paintings.remove(args[1])
             await update.message.reply_text("🗑 Silindi." if ok else "Bu adda tablo yok (/tablo liste).")
             return
+        if args and args[0].lower() in ("uret", "üret", "ciz", "çiz"):
+            if not CONFIG.stability_api_key:
+                await update.message.reply_text("⚠️ Railway'e STABILITY_API_KEY eklenmeli (platform.stability.ai).")
+                return
+            n = int(args[1]) if len(args) > 1 and args[1].isdigit() else 4
+            start = len(paintings.paintings())
+            imgs = []
+            for i in range(max(1, min(n, 8))):
+                img = await asyncio.to_thread(paintings.make_street, start + i, random.randint(1, 2**31))
+                if img:
+                    imgs.append(img)
+            for img in imgs:
+                await self._painting_preview(update.message, img)
+            return
         if not args or args[0].lower() in ("liste", "list"):
             items = paintings.paintings()
             lines = "\n".join(f"• {p.name}" for p in items) or "—"
@@ -674,7 +689,11 @@ class Bot:
         live_dir = CONFIG.data_dir / "live"
         live_dir.mkdir(parents=True, exist_ok=True)
         video = live_dir / "live.mp4"
-        shutil.copyfile(scene["loop"], video)
+        # canlı yayın için bir kez 1080p ~3 Mbps kopya: 4K/12 Mbps kesintisiz yayın günde ~130 GB veri demek
+        media.run(["ffmpeg", "-y", "-i", str(scene["loop"]), "-vf", "scale=-2:1080", "-c:v", "libx264", "-preset",
+                   "medium", "-b:v", "3000k", "-maxrate", "3500k", "-bufsize", "7000k", "-g", str(media.FPS * 2),
+                   "-keyint_min", str(media.FPS * 2), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+                   "-ar", "44100", str(video)])
         audio = None
         if not scene["own_audio"]:
             audio = live_dir / "live_audio.m4a"
