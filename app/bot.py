@@ -495,12 +495,12 @@ class Bot:
             log.warning("Noel örnekleri gönderilemedi: %s", e)
             await self.notify(f"⚠️ Örnekler hazırlanamadı: {html.escape(str(e)[:300])}")
 
-    async def _add_painting_file(self, msg) -> None:
+    async def _add_painting_file(self, msg, room: bool = False) -> None:
         f = msg.photo[-1] if msg.photo else msg.document
         tmp = fireplace.cache_dir() / f"painting_{f.file_unique_id}.img"
         try:
             await (await f.get_file()).download_to_drive(tmp)
-            img = await asyncio.to_thread(paintings.add_file, tmp)
+            img = await asyncio.to_thread(paintings.add_file, tmp, "room" if room else "tablo")
             await self._painting_preview(msg, img)
         except Exception as e:  # noqa: BLE001
             await msg.reply_text(f"⚠️ Tablo eklenemedi: {str(e)[:300]}")
@@ -1255,8 +1255,8 @@ class Bot:
         msg = update.message
         cap = (msg.caption or "").lower()
         if (msg.photo or (msg.document and (msg.document.mime_type or "").startswith("image/"))) and \
-                any(w in cap for w in ("tablo", "noel", "resim")):
-            await self._add_painting_file(msg)
+                any(w in cap for w in ("tablo", "noel", "resim", "oda", "şömine", "somine")):
+            await self._add_painting_file(msg, room=any(w in cap for w in ("oda", "şömine", "somine")))
             return
         if msg.photo:
             f, name = msg.photo[-1], "photo.jpg"
