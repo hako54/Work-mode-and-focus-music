@@ -686,6 +686,11 @@ class Bot:
 
     def _live_source(self) -> tuple[Path, Path | None]:
         """Canlı yayın kaynağı: seçili (ya da en iyi) şömine döngüsü; kendi sesi yoksa gerçek çıtırtı kaydı."""
+        live_dir = CONFIG.data_dir / "live"
+        prev = live_dir / "live.mp4"
+        if prev.exists() and prev.stat().st_size > 1_000_000 and self.pipe.chosen_fireplace() is None:
+            a = live_dir / "live_audio.m4a"   # hazır yayın dosyası: aramayı tekrarlama
+            return prev, (a if self.db.get_setting("live_audio") and a.exists() else None)
         scene = self.pipe.chosen_fireplace()
         if scene is None:
             found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1)
