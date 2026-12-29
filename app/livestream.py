@@ -122,6 +122,8 @@ class LiveStream:
 
 
 TITLES_MUSIC = (
+    "Romantic Fireplace Night 🍷🔥 Soft Piano & Jazz for Two | 24/7 Live",
+    "Candlelight & Fireplace 🕯️🔥 Romantic Piano Music for Love & Relaxing | Live 24/7",
     "Cozy Fireplace & Soft Piano Jazz 🔥 24/7 Relaxing Music for Sleep, Study & Work",
     "Warm Fireplace Jazz Lounge 🔥 Smooth Piano & Crackling Fire | 24/7 Live",
     "Winter Night by the Fire ❄️🔥 Soft Jazz Piano for Relaxing & Sleep | Live 24/7",

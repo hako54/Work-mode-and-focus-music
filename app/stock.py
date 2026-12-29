@@ -383,7 +383,8 @@ def _uhd_file(files: list[dict]) -> dict | None:
 
 def fetch_uhd_fireplaces(queries: tuple[str, ...], dest: Path, used: set[str], n: int,
                          require_words: tuple[str, ...], exclude_words: tuple[str, ...],
-                         max_checks: int = 40) -> list[StockItem]:
+                         max_checks: int = 40, bonus_words: tuple[str, ...] = (),
+                         need_uhd: bool = True) -> list[StockItem]:
     """En güzel n gerçek 4K şömine çekimi. Elemeler küçük kopyada yapılır, 4K yalnızca seçilenlerde iner."""
     if not available():
         return []
@@ -401,7 +402,7 @@ def fetch_uhd_fireplaces(queries: tuple[str, ...], dest: Path, used: set[str], n
             url = str(v.get("url", "")).lower()
             if (v.get("id") in seen or f"v{v.get('id')}" in used or v.get("duration", 0) < 15 or not _calm(v)
                     or not any(w in url for w in require_words) or any(w in url for w in (*exclude_words, "ai-generated", "generated", "artificial"))
-                    or not _uhd_file(v.get("video_files", []))):
+                    or (need_uhd and not _uhd_file(v.get("video_files", [])))):
                 continue
             seen.add(v["id"])
             pool.append(v)
@@ -421,7 +422,9 @@ def fetch_uhd_fireplaces(queries: tuple[str, ...], dest: Path, used: set[str], n
         finally:
             probe.unlink(missing_ok=True)
         if score >= CINEMA_MIN:
-            scored.append((score + 0.15 * min(1.0, v["duration"] / 40), v))   # uzun çekim: tekrar daha az belli
+            url = str(v.get("url", "")).lower()
+            bonus = 0.35 if any(w in url for w in bonus_words) else 0.0      # ör. şarap, mum, çift: romantik
+            scored.append((score + bonus + 0.15 * min(1.0, v["duration"] / 40), v))   # uzun çekim: tekrar daha az belli
     scored.sort(key=lambda x: -x[0])
     log.info("4K şömine: %d aday, %d uygun", len(order), len(scored))
     out: list[StockItem] = []
@@ -430,7 +433,8 @@ def fetch_uhd_fireplaces(queries: tuple[str, ...], dest: Path, used: set[str], n
             break
         pid = f"v{v['id']}"
         try:
-            out.append(StockItem(pid, "video", _download(_uhd_file(v["video_files"])["link"], dest / f"{pid}.mp4")))
+            best = (_uhd_file(v["video_files"]) if need_uhd else None) or _best_hd(v["video_files"])
+            out.append(StockItem(pid, "video", _download(best["link"], dest / f"{pid}.mp4")))
         except requests.RequestException as e:
             log.warning("4K çekim indirilemedi (%s): %s", pid, e)
     return out
@@ -669,3 +673,10 @@ def build_collage(items: list[StockItem], out: Path, size: tuple[int, int] = (19
 
 def credits_line() -> str:
     return "Footage: Pexels (pexels.com)"
+
+
+def _best_hd(files: list[dict]) -> dict:
+    """4K yoksa en iyi 1080p (canlı yayın 1080p yayınlanır)."""
+    mp4 = [f for f in files if f.get("file_type") == "video/mp4" and (f.get("width") or 0) >= 1280]
+    fhd = [f for f in mp4 if (f.get("width") or 0) <= 2560] or mp4
+    return max(fhd, key=lambda f: f.get("width") or 0)

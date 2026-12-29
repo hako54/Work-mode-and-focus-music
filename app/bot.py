@@ -55,7 +55,7 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
-/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı
+/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni (romantik) sahne
 /oda [n] – yapay zeka ile kar yağan pencereli şömineli oda sahneleri (kar pencerede yağar, ateş titrer)
 /cevir – yüklenmiş videolara 15 dilde başlık/açıklama ekle (yenilere otomatik)
 /somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
@@ -658,6 +658,15 @@ class Bot:
             self.db.set_setting("live_on", "0")
             await update.message.reply_text("⏹ Canlı yayın durduruldu.")
             return
+        if arg in ("yenile", "degistir", "değiştir", "sonraki"):
+            if not self.live.running:
+                await update.message.reply_text("Yayın kapalı; önce /canli baslat")
+                return
+            await update.message.reply_text("🔄 Yeni sahne hazırlanıyor (romantik gece şöminesi"
+                                            + (" + yeni müzik sırası" if self.db.get_setting("live_music") == "1" else "")
+                                            + "); birkaç dakika sonra yayın geçiş yapacak…")
+            asyncio.create_task(self.job_live_rotate(ctx))
+            return
         if arg in ("muzik", "müzik", "muziksiz", "müziksiz", "sade"):
             want = arg in ("muzik", "müzik")
             self.db.set_setting("live_music", "1" if want else "0")
@@ -710,12 +719,30 @@ class Bot:
                                         + (f"\nSon hata: {self.live.last_error[-200:]}" if self.live.last_error else ""))
 
     def _live_new_scene(self, live_dir: Path) -> tuple[Path, Path | None]:
-        """Yayında kullanılmamış yeni bir 4K şömine sahnesi -> live_next.mp4 (+ gerekirse çıtırtı)."""
+        """Yayında kullanılmamış yeni bir şömine sahnesi -> live_next.mp4 (+ gerekirse çıtırtı).
+
+        live_style=romantic (varsayılan): önce romantik gece sahneleri (şarap, mum, çift); 'oda' görselleri
+        (kar yağan pencereli şömineli oda) varsa sırayla onlar da kullanılır."""
         used = {u for u in self.db.get_setting("live_used_pids").split(",") if u}
-        found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, skip=used)
+        romantic = (self.db.get_setting("live_style") or "romantic") == "romantic"
+        rooms = [r for r in paintings.rooms() if f"room:{r.name}" not in used]
+        n = int(self.db.get_setting("live_scene_n") or 0) + 1
+        self.db.set_setting("live_scene_n", str(n))
+        if rooms and n % 2 == 0:                     # görsel sahne: tablo + kar pencerede + ateş titrer
+            room = rooms[0]
+            loop = paintings.loop_for(room, (1920, 1080))
+            self.db.set_setting("live_used_pids", ",".join([*used, f"room:{room.name}"][-40:]))
+            video = live_dir / "live_next.mp4"
+            bed = live_dir / "live_audio_next.m4a"
+            shutil.copyfile(fireplace.ambience_bed(), bed)
+            media.run(["ffmpeg", "-y", "-i", str(loop), "-c:v", "libx264", "-preset", "medium", "-b:v", "3000k",
+                       "-maxrate", "3500k", "-bufsize", "7000k", "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p",
+                       "-an", str(video)])
+            return video, bed
+        found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, skip=used, romantic=romantic)
         if not found and used:                       # hepsi kullanıldı: baştan
             self.db.set_setting("live_used_pids", "")
-            found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1)
+            found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, romantic=romantic)
         if not found:
             raise ValueError("Yeni şömine sahnesi bulunamadı")
         scene = found[0]

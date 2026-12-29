@@ -105,6 +105,12 @@ def rooms() -> list[Path]:
 
 
 ROOM_PROMPTS = (
+    "romantic living room at night, a stone fireplace with a warm crackling fire, two glasses of red wine and a "
+    "bottle on a low table in front of the fire, many lit candles, rose petals, a soft fur rug and cushions, "
+    "large window with gentle snowfall outside, dim warm golden light",
+    "cozy romantic cabin at night, fireplace glowing, two wine glasses clinking on a wooden tray, candles on the "
+    "mantel, heart-shaped candle light, plush blanket on a sofa facing the fire, dark blue night outside the window",
+
     "cozy wooden cabin living room at night, a large window showing heavy snowfall over a snowy village with warm "
     "glowing windows, a black wood stove with a crackling fire, a Christmas tree with warm fairy lights, candles, "
     "cream sofa with knitted blankets, coffee cups on a round table",

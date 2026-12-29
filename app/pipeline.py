@@ -585,18 +585,30 @@ class Pipeline:
                     "lighter", "torch", "grill", "barbecue", "bbq", "fire-truck", "firefighter", "explosion",
                     "stove-top", "close-up", "closeup", "macro", "detail", "flames-only", "animation", "cgi",
                     "screen", "tv", "digital", "3d", "render")
+    # canlı yayın için romantik gece şöminesi: şarap, mum, çift, sıcak loş oda
+    ROMANTIC_FIRE_QUERIES = ("romantic fireplace", "wine by the fireplace", "fireplace wine glasses",
+                             "couple by the fireplace", "romantic evening fireplace", "fireplace candles night",
+                             "champagne fireplace", "valentine fireplace", "romantic dinner fireplace",
+                             "fireplace night cozy room", "red wine fireplace", "love fireplace")
+    ROMANTIC_WORDS = ("romantic", "wine", "couple", "candle", "champagne", "valentine", "love", "date", "rose")
     FIRE_SEG_SEC = (1800, 2700)   # ateş çekimleri 30-45 dk'da bir yumuşak geçişle değişir
 
     def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None,
-                   skip: set[str] | None = None) -> list[dict]:
+                   skip: set[str] | None = None, romantic: bool = False) -> list[dict]:
         """Şöminenin kendisi görünen, ateşi gerçekten yanan doğal çekimler -> dikişsiz döngüler.
 
         Kendi çıtırtı sesi olanlar öne (ses görüntüyle birebir uyumlu). Döner: [{loop, own_audio, pid}]."""
         rng = rng or random.Random()
         used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")} | (skip or set())
         dl = CONFIG.work_dir / f"dl_{dest.parent.name}_{dest.name}"   # 4K indirmeler kalıcı diski doldurmasın
-        items = stock.fetch_uhd_fireplaces(self.FIRE_QUERIES + self.FIRE_QUERIES_4K, dl, used, n,
-                                           self.FIRE_REQUIRE, self.FIRE_EXCLUDE)
+        items = []
+        if romantic:   # önce romantik gece sahneleri (mum serbest; 1080p da olur: canlı yayın 1080p)
+            items = stock.fetch_uhd_fireplaces(self.ROMANTIC_FIRE_QUERIES, dl, used, n, self.FIRE_REQUIRE,
+                                               tuple(w for w in self.FIRE_EXCLUDE if w != "candle"),
+                                               bonus_words=self.ROMANTIC_WORDS, need_uhd=False)
+        if not items:
+            items = stock.fetch_uhd_fireplaces(self.FIRE_QUERIES + self.FIRE_QUERIES_4K, dl, used, n,
+                                               self.FIRE_REQUIRE, self.FIRE_EXCLUDE)
         if not items:   # 4K bulunamadı: eski yöntem (1080p); başlıkta 4K yazmaz
             items = stock.fetch_scene_clips(self.FIRE_QUERIES, dl, used, rng, n=n,
                                             require_words=self.FIRE_REQUIRE, exclude_words=self.FIRE_EXCLUDE,

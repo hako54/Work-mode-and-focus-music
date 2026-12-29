@@ -136,3 +136,22 @@ def test_update_live_sets_title_and_synthetic_flag():
     yt.update_live("vid1", "New title", "desc", synthetic=True)
     assert sent["snippet"]["title"] == "New title" and sent["status"]["containsSyntheticMedia"] is True
     assert sent["status"]["privacyStatus"] == "public" and "status" in sent["part"]
+
+
+def test_romantic_live_scene_searches_wine_and_candles_first(tmp_path, monkeypatch):
+    import app.pipeline as pl
+    from app import stock
+    from app.db import Database
+    calls = []
+
+    def fake(queries, dest, used, n, req, exc, **k):
+        calls.append((queries, exc, k))
+        return []
+    monkeypatch.setattr(stock, "fetch_uhd_fireplaces", fake)
+    monkeypatch.setattr(stock, "fetch_scene_clips", lambda *a, **k: [])
+    p = pl.Pipeline(Database(tmp_path / "x.db"))
+    assert p.fire_clips(tmp_path / "d", n=1, romantic=True) == []
+    q, exc, k = calls[0]
+    assert "wine by the fireplace" in q and "candle" not in exc and k["need_uhd"] is False
+    assert "wine" in k["bonus_words"]
+    assert "romantic fireplace" not in calls[1][0]          # ikinci deneme: klasik şömine
