@@ -235,6 +235,9 @@ class Bot:
         jq.run_repeating(self.job_stats, interval=6 * 3600, first=120, name="stats")
         jq.run_repeating(self.job_reminders, interval=1800, first=300, name="reminders")
         jq.run_daily(self.job_weekly, time(10, 0, tzinfo=self.tz), days=(1,), name="weekly")
+        hours = float(self.db.get_setting("live_rotate_hours") or 3)
+        if hours > 0:
+            jq.run_repeating(self.job_live_rotate, interval=hours * 3600, first=hours * 3600, name="live_rotate")
 
     # ------------------------------------------------------------------ helpers
     async def notify(self, text: str, **kw) -> None:
@@ -694,14 +697,112 @@ class Bot:
             self.db.set_setting("live_video", str(video))
             self.db.set_setting("live_audio", str(audio) if audio else "")
             await update.message.reply_text(
-                ("🎵 Müzikli (altta şömine çıtırtısı). YouTube Studio'da yayının 'Değiştirilmiş içerik' ayarını "
-                 "EVET yapın (müzik yapay zeka ile üretildi).\n" if self.db.get_setting("live_music") == "1" else "")
-                + "🔴 Yayın gönderiliyor. YouTube Studio → Canlı yayın ekranında 10-30 sn içinde görüntü gelir; "
-                "başlığı/açıklamayı orada bir kez yazın (ör. 'Cozy Fireplace 🔥 24/7 Crackling Fire Sounds'). "
-                "Durdurmak: /canli durdur")
+                ("🎵 Müzikli (altta şömine çıtırtısı).\n" if self.db.get_setting("live_music") == "1" else "")
+                + "🔴 Yayın gönderiliyor; Studio'da 10-30 sn içinde görüntü gelir. Başlık/açıklama ve yapay içerik "
+                f"beyanı birkaç dakika içinde otomatik ayarlanacak; sahne {self.db.get_setting('live_rotate_hours') or 3} "
+                "saatte bir değişir. Durdurmak: /canli durdur")
+            vid = await self._live_update_meta()
+            if vid:
+                await update.message.reply_text("📝 Başlık, açıklama, 15 dil çevirisi ve yapay içerik beyanı "
+                                                f"otomatik ayarlandı ({'müzikli: EVET' if self.db.get_setting('live_music') == '1' else 'müziksiz: HAYIR'}).")
             return
         await update.message.reply_text(f"📡 Canlı yayın: {self.live.status()}"
                                         + (f"\nSon hata: {self.live.last_error[-200:]}" if self.live.last_error else ""))
+
+    def _live_new_scene(self, live_dir: Path) -> tuple[Path, Path | None]:
+        """Yayında kullanılmamış yeni bir 4K şömine sahnesi -> live_next.mp4 (+ gerekirse çıtırtı)."""
+        used = {u for u in self.db.get_setting("live_used_pids").split(",") if u}
+        found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, skip=used)
+        if not found and used:                       # hepsi kullanıldı: baştan
+            self.db.set_setting("live_used_pids", "")
+            found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1)
+        if not found:
+            raise ValueError("Yeni şömine sahnesi bulunamadı")
+        scene = found[0]
+        self.db.set_setting("live_used_pids", ",".join([*used, str(scene["pid"])][-40:]))
+        video = live_dir / "live_next.mp4"
+        self._live_transcode(scene["loop"], video)
+        audio = None
+        if not scene["own_audio"]:
+            audio = live_dir / "live_audio_next.m4a"
+            shutil.copyfile(fireplace.ambience_bed(), audio)
+        return video, audio
+
+    @staticmethod
+    def _live_transcode(src: Path, video: Path) -> None:
+        # canlı yayın için 1080p ~3 Mbps kopya: 4K/12 Mbps kesintisiz yayın günde ~130 GB veri demek
+        media.run(["ffmpeg", "-y", "-i", str(src), "-vf", "scale=-2:1080", "-c:v", "libx264", "-preset",
+                   "medium", "-b:v", "3000k", "-maxrate", "3500k", "-bufsize", "7000k", "-g", str(media.FPS * 2),
+                   "-keyint_min", str(media.FPS * 2), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+                   "-ar", "44100", str(video)])
+
+    def _live_rotate_files(self) -> tuple[Path, Path | None]:
+        """Yeni sahne (+ müzik açıksa yeni parça sırası) hazırla ve yayın dosyalarının yerine koy."""
+        live_dir = CONFIG.data_dir / "live"
+        live_dir.mkdir(parents=True, exist_ok=True)
+        video, audio = self._live_new_scene(live_dir)
+        if self.db.get_setting("live_music") == "1":
+            mix = live_dir / "live_music_next.m4a"
+            self.pipe.live_music_mix(audio or video, mix)
+            (live_dir / "live_music_next.m4a").replace(live_dir / "live_music.m4a")
+        video.replace(live_dir / "live.mp4")
+        if audio:
+            audio.replace(live_dir / "live_audio.m4a")
+        else:
+            (live_dir / "live_audio.m4a").unlink(missing_ok=True)
+        self.db.set_setting("live_audio", str(live_dir / "live_audio.m4a") if audio else "")
+        final_audio = (live_dir / "live_music.m4a" if self.db.get_setting("live_music") == "1"
+                       else (live_dir / "live_audio.m4a" if audio else None))
+        return live_dir / "live.mp4", final_audio
+
+    async def job_live_rotate(self, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """Birkaç saatte bir: yeni şömine sahnesi + yeni müzik sırası, başlık/beyan güncellenir."""
+        if not self.live.running or self.db.get_setting("live_on") != "1":
+            return
+        try:
+            async with self.busy:
+                video, audio = await asyncio.to_thread(self._live_rotate_files)
+            await asyncio.to_thread(self.live.start, video, audio)
+            self.db.set_setting("live_video", str(video))
+            self.db.set_setting("live_audio", str(audio) if audio else "")
+            await self._live_update_meta()
+            log.info("Canlı yayın sahnesi değişti")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Canlı yayın değişimi yapılamadı: %s", e)
+
+    async def _live_update_meta(self) -> str | None:
+        """Yayındaki canlı yayının başlık/açıklama/yapay içerik beyanını otomatik ayarla (+15 dil)."""
+        if self.db.get_setting("live_auto_meta") == "0":
+            return None
+        music = self.db.get_setting("live_music") == "1"
+        n = int(self.db.get_setting("live_meta_n") or 0) + 1
+        self.db.set_setting("live_meta_n", str(n))
+        title, desc = livestream.live_meta(music, n)
+
+        def work() -> str | None:
+            yt = youtube.YouTube()
+            vid = None
+            for _ in range(8):                      # yayın YouTube'da 'aktif' olana kadar biraz bekle
+                vid = yt.active_broadcast()
+                if vid:
+                    break
+                import time as _t
+                _t.sleep(30)
+            if not vid:
+                return None
+            yt.update_live(vid, title, desc, synthetic=music)
+            try:
+                loc = metadata.localize(title, desc)
+                if loc:
+                    yt.set_localizations(vid, loc)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Canlı yayın çevirileri eklenemedi: %s", e)
+            return vid
+        try:
+            return await asyncio.to_thread(work)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Canlı yayın başlığı güncellenemedi: %s", e)
+            return None
 
     def _live_source(self) -> tuple[Path, Path | None]:
         """Canlı yayın kaynağı: seçili (ya da en iyi) şömine döngüsü; kendi sesi yoksa gerçek çıtırtı kaydı."""
@@ -720,10 +821,7 @@ class Bot:
         live_dir.mkdir(parents=True, exist_ok=True)
         video = live_dir / "live.mp4"
         # canlı yayın için bir kez 1080p ~3 Mbps kopya: 4K/12 Mbps kesintisiz yayın günde ~130 GB veri demek
-        media.run(["ffmpeg", "-y", "-i", str(scene["loop"]), "-vf", "scale=-2:1080", "-c:v", "libx264", "-preset",
-                   "medium", "-b:v", "3000k", "-maxrate", "3500k", "-bufsize", "7000k", "-g", str(media.FPS * 2),
-                   "-keyint_min", str(media.FPS * 2), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
-                   "-ar", "44100", str(video)])
+        self._live_transcode(scene["loop"], video)
         audio = None
         if not scene["own_audio"]:
             audio = live_dir / "live_audio.m4a"

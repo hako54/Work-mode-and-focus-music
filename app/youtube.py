@@ -227,6 +227,29 @@ class YouTube:
         ).execute()
         return res["id"]
 
+    def active_broadcast(self) -> str | None:
+        """Kanalda şu an yayında olan canlı yayının video kimliği (yoksa None)."""
+        res = self.api.liveBroadcasts().list(part="id", broadcastStatus="active", broadcastType="all",
+                                             maxResults=5).execute()
+        items = res.get("items", [])
+        return items[0]["id"] if items else None
+
+    def update_live(self, video_id: str, title: str, description: str, synthetic: bool) -> None:
+        """Canlı yayının başlık/açıklamasını ve yapay içerik beyanını güncelle."""
+        res = self.api.videos().list(part="snippet,status", id=video_id).execute()
+        items = res.get("items", [])
+        if not items:
+            return
+        sn, st = items[0]["snippet"], items[0]["status"]
+        snippet = {"title": title[:100], "description": description[:4900],
+                   "categoryId": sn.get("categoryId", MUSIC_CATEGORY), "tags": sn.get("tags", []),
+                   "defaultLanguage": sn.get("defaultLanguage", "en")}
+        status = {k: st[k] for k in ("privacyStatus", "embeddable", "license", "publicStatsViewable",
+                                     "selfDeclaredMadeForKids") if k in st}
+        status["containsSyntheticMedia"] = bool(synthetic)
+        self.api.videos().update(part="snippet,status",
+                                 body={"id": video_id, "snippet": snippet, "status": status}).execute()
+
     def set_localizations(self, video_id: str, localized: dict[str, dict[str, str]],
                           default_language: str = "en") -> None:
         """Videoya diller için başlık/açıklama ekle (izleyici kendi dilinde görür)."""

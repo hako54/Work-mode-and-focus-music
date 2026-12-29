@@ -119,3 +119,34 @@ class LiveStream:
         up = int(time.time() - (self.started_at or time.time()))
         return (f"yayında: {self.video.name if self.video else '?'} · {up // 3600} sa {up % 3600 // 60} dk"
                 + (f" · {self.restarts} kez yeniden bağlandı" if self.restarts else ""))
+
+
+TITLES_MUSIC = (
+    "Cozy Fireplace & Soft Piano Jazz 🔥 24/7 Relaxing Music for Sleep, Study & Work",
+    "Warm Fireplace Jazz Lounge 🔥 Smooth Piano & Crackling Fire | 24/7 Live",
+    "Winter Night by the Fire ❄️🔥 Soft Jazz Piano for Relaxing & Sleep | Live 24/7",
+    "Fireside Piano Evenings 🔥 Calm Romantic Music & Crackling Fire | 24/7 Live",
+)
+TITLES_FIRE = (
+    "Cozy Fireplace 🔥 24/7 Crackling Fire Sounds for Sleep & Relaxation",
+    "Crackling Fireplace Live 🔥 Real Fire Sounds, No Music | 24/7",
+    "Warm Fireplace Ambience 🔥 Relaxing Fire Crackle for Deep Sleep | 24/7 Live",
+)
+
+
+def live_meta(music: bool, n: int) -> tuple[str, str]:
+    """Canlı yayın başlığı ve açıklaması (her değişimde sıradaki başlık)."""
+    titles = TITLES_MUSIC if music else TITLES_FIRE
+    title = titles[n % len(titles)]
+    if music:
+        desc = ("Settle in by a real crackling fireplace with soft piano and gentle jazz, streaming 24/7. "
+                "Perfect for sleep, study, work, reading or a quiet evening at home.\n\n"
+                "🔥 Real fireplace footage and natural fire sounds\n🎹 Calm, warm music without lyrics\n"
+                "🔁 The scene and music change every few hours\n\n"
+                "Music is composed with AI tools and curated for this channel.")
+    else:
+        desc = ("A real fireplace with natural crackling fire sounds, streaming 24/7 with no music. "
+                "Perfect for sleep, relaxation, study and cozy evenings.\n\n"
+                "🔥 Real fireplace footage and real fire sounds — no AI, no music\n"
+                "🔁 The fireplace changes every few hours")
+    return title, desc + "\n\n#fireplace #cozy #relaxingmusic #sleep #livestream"

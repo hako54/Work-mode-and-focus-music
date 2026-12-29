@@ -103,3 +103,36 @@ def test_live_music_mix_uses_library_tracks_with_fire_bed(tmp_path, monkeypatch)
     from app import media
     assert out.exists() and 15 < media.duration(out) < 40
     assert len(db.get_setting("live_tracks").split(",")) >= 3
+
+
+def test_live_meta_rotates_titles_and_disclosure_text():
+    t1, d1 = livestream.live_meta(True, 1)
+    t2, _ = livestream.live_meta(True, 2)
+    tf, df = livestream.live_meta(False, 1)
+    assert t1 != t2 and "AI" in d1 and "no AI" in df and "Fireplace" in tf
+
+
+def test_update_live_sets_title_and_synthetic_flag():
+    from app.youtube import YouTube
+    sent = {}
+
+    class Req:
+        def __init__(self, r): self.r = r
+        def execute(self): return self.r
+
+    class Videos:
+        def list(self, **k):
+            return Req({"items": [{"snippet": {"title": "old", "categoryId": "10"},
+                                   "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}}]})
+        def update(self, part, body):
+            sent.update(body, part=part)
+            return Req({})
+
+    class Api:
+        def videos(self): return Videos()
+
+    yt = YouTube.__new__(YouTube)
+    yt.api = Api()
+    yt.update_live("vid1", "New title", "desc", synthetic=True)
+    assert sent["snippet"]["title"] == "New title" and sent["status"]["containsSyntheticMedia"] is True
+    assert sent["status"]["privacyStatus"] == "public" and "status" in sent["part"]
