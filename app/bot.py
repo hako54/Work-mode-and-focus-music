@@ -187,6 +187,9 @@ class Bot:
         self._recover()
         self.schedule_jobs()
         await self._start_web()
+        if self.db.get_setting("live_on") == "1" and livestream.key_problem(livestream.stream_key()):
+            self.db.set_setting("live_on", "0")
+            await self.notify("🔑 Canlı yayın başlatılamadı: " + livestream.key_problem(livestream.stream_key()))
         if self.db.get_setting("live_on") == "1":   # yeniden başlatmada canlı yayın kaldığı yerden sürer
             try:
                 v, a = self.db.get_setting("live_video"), self.db.get_setting("live_audio")
@@ -653,6 +656,9 @@ class Bot:
             await update.message.reply_text("⏹ Canlı yayın durduruldu.")
             return
         if arg in ("baslat", "başlat", "ac", "aç", "start"):
+            if livestream.stream_key() and (problem := livestream.key_problem(livestream.stream_key())):
+                await update.message.reply_text(f"🔑 {problem}")
+                return
             if not livestream.stream_key():
                 await update.message.reply_html(
                     "🔑 Önce yayın anahtarı lazım:\n1) YouTube Studio → <b>Oluştur → Canlı yayına geç</b> (ilk kez "

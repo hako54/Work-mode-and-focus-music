@@ -73,3 +73,12 @@ def test_livestream_command_and_key(monkeypatch, tmp_path):
     assert cmd[-1] == "rtmp://a.rtmp.youtube.com/live2/abcd-1234"
     with_bed = livestream.build_cmd(Path("/d/live.mp4"), Path("/d/fire.m4a"), "k")
     assert "1:a:0" in with_bed and with_bed.count("-stream_loop") == 2
+
+
+def test_stream_url_pasted_instead_of_key_is_caught():
+    assert "URL" in livestream.key_problem("rtmp://a.rtmp.youtube.com/live2")
+    assert "URL" in livestream.key_problem("rtmp://a.rtmp.youtube.com/live2/")
+    assert livestream.key_problem("abcd-efgh-ijkl-mnop-qrst") is None
+    assert livestream.key_problem("rtmp://a.rtmp.youtube.com/live2/abcd-efgh-ijkl-mnop") is None
+    assert livestream.output_url("rtmp://a.rtmp.youtube.com/live2/abcd-efgh") == "rtmp://a.rtmp.youtube.com/live2/abcd-efgh"
+    assert livestream.output_url("abcd-efgh") == "rtmp://a.rtmp.youtube.com/live2/abcd-efgh"

@@ -21,6 +21,26 @@ def stream_key() -> str:
     return os.environ.get("YOUTUBE_STREAM_KEY", "").strip()
 
 
+def key_problem(key: str) -> str | None:
+    """Yaygın yapıştırma hataları: anahtar yerine yayın URL'si vb."""
+    if not key:
+        return "YOUTUBE_STREAM_KEY boş."
+    tail = key.rstrip("/").rsplit("/", 1)[-1] if key.startswith("rtmp") else key
+    if key.startswith("rtmp") and tail in ("live2", "live", ""):
+        return ("YOUTUBE_STREAM_KEY'e yayın anahtarı yerine Yayın URL'si yapıştırılmış. Studio'da 'Yayın anahtarı' "
+                "kutusunun yanındaki Kopyala ile anahtarı (xxxx-xxxx-xxxx-xxxx-xxxx) alıp değişkeni değiştirin.")
+    if " " in tail or len(tail) < 8:
+        return "YOUTUBE_STREAM_KEY geçersiz görünüyor; Studio'daki 'Yayın anahtarı'nı yeniden kopyalayın."
+    return None
+
+
+def output_url(key: str) -> str:
+    """Anahtar ya da (yanlışlıkla) anahtarlı tam URL verildiyse doğru RTMP adresi."""
+    if key.startswith("rtmp"):
+        return key
+    return f"{RTMP_URL}/{key}"
+
+
 def build_cmd(video: Path, audio: Path | None, key: str) -> list[str]:
     """Döngü videosu (kendi sesiyle ya da ayrı ses döngüsüyle) -> YouTube RTMP."""
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1", "-i", str(video)]
@@ -29,7 +49,7 @@ def build_cmd(video: Path, audio: Path | None, key: str) -> list[str]:
     else:
         cmd += ["-map", "0:v:0", "-map", "0:a:0"]
     cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2",
-            "-f", "flv", f"{RTMP_URL}/{key}"]
+            "-f", "flv", output_url(key)]
     return cmd
 
 
@@ -53,6 +73,8 @@ class LiveStream:
         if not key:
             raise ValueError("Railway'e YOUTUBE_STREAM_KEY eklenmeli (YouTube Studio → Canlı yayına geç → Yayın → "
                              "Yayın anahtarı).")
+        if problem := key_problem(key):
+            raise ValueError(problem)
         self.stop()
         self.video, self.audio = video, audio
         self.stop_flag.clear()
@@ -69,8 +91,12 @@ class LiveStream:
             _, err = self.proc.communicate()
             if self.stop_flag.is_set():
                 break
-            self.last_error = (err or b"").decode(errors="replace")[-400:]
+            self.last_error = (err or b"").decode(errors="replace")[-400:].replace(key, "<anahtar>")
             self.restarts += 1
+            if self.restarts >= 30 and time.time() - (self.started_at or 0) < 30 * 60:
+                log.error("Canlı yayın 30 dk içinde 30 kez koptu; durduruldu: %s", self.last_error)
+                self.stop_flag.set()
+                break
             log.warning("Canlı yayın koptu (%d. kez), 10 sn sonra yeniden: %s", self.restarts, self.last_error)
             self.stop_flag.wait(10)
 
