@@ -82,3 +82,24 @@ def test_stream_url_pasted_instead_of_key_is_caught():
     assert livestream.key_problem("rtmp://a.rtmp.youtube.com/live2/abcd-efgh-ijkl-mnop") is None
     assert livestream.output_url("rtmp://a.rtmp.youtube.com/live2/abcd-efgh") == "rtmp://a.rtmp.youtube.com/live2/abcd-efgh"
     assert livestream.output_url("abcd-efgh") == "rtmp://a.rtmp.youtube.com/live2/abcd-efgh"
+
+
+def test_live_music_mix_uses_library_tracks_with_fire_bed(tmp_path, monkeypatch):
+    import subprocess
+    import app.pipeline as pl
+    from app.db import Database
+    db = Database(tmp_path / "x.db")
+    p = pl.Pipeline(db)
+    for i in range(3):
+        f = tmp_path / f"t{i}.mp3"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=f={300 + i * 100}:d=8", str(f)],
+                       check=True)
+        with db.tx() as c:
+            c.execute("INSERT INTO tracks(style_key, prompt, theme, audio_path, duration_sec, created_at) VALUES "
+                      "('x', 'p', 'fireplace', ?, 8, '2026-01-01')", (str(f),))
+    fire = tmp_path / "fire.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=3:a=0.1", str(fire)], check=True)
+    out = p.live_music_mix(fire, tmp_path / "live_music.m4a", hours=0.01)
+    from app import media
+    assert out.exists() and 15 < media.duration(out) < 40
+    assert len(db.get_setting("live_tracks").split(",")) >= 3

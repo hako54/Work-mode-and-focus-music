@@ -844,6 +844,40 @@ class Pipeline:
             raise
         return video_id
 
+    LIVE_MUSIC_THEMES = ("fireplace", "winter", "christmas", "candlelight", "autumn", "cafe", "rainy_bar")
+
+    def live_music_mix(self, fire_src: Path, out: Path, hours: float = 3.0, progress: Progress = _noop) -> Path:
+        """Canlı yayın sesi: kütüphanedeki parçalar (kredisiz) crossfade ile + altta gerçek şömine çıtırtısı.
+
+        Ses dosyası yayında sonsuz döner; ~3 saatte bir başa sarar. Önce şömine/kış/caz havasındaki parçalar,
+        yetmezse diğer parçalar."""
+        rows = [r for r in self.db.query("SELECT * FROM tracks WHERE audio_path IS NOT NULL ORDER BY id DESC")
+                if Path(r["audio_path"]).exists()]
+        cozy = [r for r in rows if (r["theme"] or "") in self.LIVE_MUSIC_THEMES]
+        others = [r for r in rows if r not in cozy and (r["series"] if "series" in r.keys() else "") != "sleep"]
+        base = cozy + others if len(cozy) < 12 else cozy
+        if len(base) < 3:
+            raise ValueError("Kütüphanede yeterli parça yok (en az 3 gerekli).")
+        rng = random.Random()
+        x = float(self.db.get_setting("mix_crossfade_sec") or 6)
+        chosen, _ = self._sequence(base[:60], hours * 3600, x, rng, key="duration_sec")
+        progress(f"🎚 {len(set(r['id'] for r in chosen))} parça + şömine çıtırtısı birleştiriliyor")
+        bed = out.with_name("live_fire_bed.wav")
+        media.run(["ffmpeg", "-y", "-i", str(fire_src), "-vn", "-ac", "2", "-ar", "44100", str(bed)])
+        raw = out.with_name("live_music_raw.m4a")   # 3 saatlik wav ~2 GB olurdu
+        try:
+            media.crossfade_concat([Path(r["audio_path"]) for r in chosen], raw, xfade=x, bed=bed, bed_volume=0.45)
+            # döngü dikişi yumuşak olsun: baş ve sonda kısa fade, ses seviyesi dengeli
+            total = media.duration(raw)
+            media.run(["ffmpeg", "-y", "-i", str(raw), "-af",
+                       f"afade=t=in:d=3,afade=t=out:st={max(total - 4, 0):.2f}:d=4,loudnorm=I=-18:TP=-1.5:LRA=7",
+                       "-ac", "2", "-ar", "44100", "-c:a", "aac", "-b:a", "160k", str(out)])
+        finally:
+            raw.unlink(missing_ok=True)
+            bed.unlink(missing_ok=True)
+        self.db.set_setting("live_tracks", ",".join(str(r["id"]) for r in chosen))
+        return out
+
     def make_rooms(self, n: int = 4, progress: Progress = _noop) -> list[Path]:
         """Yapay zeka ile n özgün 'kar yağan pencereli şömineli oda' görseli (Stability anahtarı gerekir)."""
         if not CONFIG.stability_api_key:

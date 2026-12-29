@@ -55,7 +55,7 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
-/canli baslat | durdur | durum – 7/24 şömine canlı yayını
+/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı
 /oda [n] – yapay zeka ile kar yağan pencereli şömineli oda sahneleri (kar pencerede yağar, ateş titrer)
 /cevir – yüklenmiş videolara 15 dilde başlık/açıklama ekle (yenilere otomatik)
 /somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
@@ -655,6 +655,17 @@ class Bot:
             self.db.set_setting("live_on", "0")
             await update.message.reply_text("⏹ Canlı yayın durduruldu.")
             return
+        if arg in ("muzik", "müzik", "muziksiz", "müziksiz", "sade"):
+            want = arg in ("muzik", "müzik")
+            self.db.set_setting("live_music", "1" if want else "0")
+            if not self.live.running:
+                await update.message.reply_text(("🎵 Müzik açıldı" if want else "🔥 Yalnız şömine sesi")
+                                                + "; /canli baslat ile yayın bu şekilde açılır.")
+                return
+            await update.message.reply_text("🎵 Müzikli ses hazırlanıyor (kütüphane parçaları + çıtırtı, ~3 saat; "
+                                            "birkaç dakika sürer), sonra yayın kısa bir an yenilenecek…"
+                                            if want else "🔥 Yayın yalnız şömine sesiyle yenileniyor…")
+            arg = "baslat"
         if arg in ("baslat", "başlat", "ac", "aç", "start"):
             if livestream.stream_key() and (problem := livestream.key_problem(livestream.stream_key())):
                 await update.message.reply_text(f"🔑 {problem}")
@@ -669,6 +680,12 @@ class Bot:
             await update.message.reply_text("🔴 Canlı yayın hazırlanıyor (şömine döngüsü + çıtırtı)…")
             try:
                 video, audio = await self.run_heavy("canlı yayın", lambda progress: self._live_source())
+                if self.db.get_setting("live_music") == "1":
+                    mix = CONFIG.data_dir / "live" / "live_music.m4a"
+                    if not mix.exists() or mix.stat().st_mtime < video.stat().st_mtime:
+                        await self.run_heavy("canlı yayın müziği", lambda progress: self.pipe.live_music_mix(
+                            audio or video, mix, progress=progress))
+                    audio = mix
                 await asyncio.to_thread(self.live.start, video, audio)
             except Exception as e:  # noqa: BLE001
                 await update.message.reply_text(f"⚠️ Canlı yayın başlatılamadı: {str(e)[:300]}")
@@ -677,7 +694,9 @@ class Bot:
             self.db.set_setting("live_video", str(video))
             self.db.set_setting("live_audio", str(audio) if audio else "")
             await update.message.reply_text(
-                "🔴 Yayın gönderiliyor. YouTube Studio → Canlı yayın ekranında 10-30 sn içinde görüntü gelir; "
+                ("🎵 Müzikli (altta şömine çıtırtısı). YouTube Studio'da yayının 'Değiştirilmiş içerik' ayarını "
+                 "EVET yapın (müzik yapay zeka ile üretildi).\n" if self.db.get_setting("live_music") == "1" else "")
+                + "🔴 Yayın gönderiliyor. YouTube Studio → Canlı yayın ekranında 10-30 sn içinde görüntü gelir; "
                 "başlığı/açıklamayı orada bir kez yazın (ör. 'Cozy Fireplace 🔥 24/7 Crackling Fire Sounds'). "
                 "Durdurmak: /canli durdur")
             return
