@@ -865,9 +865,15 @@ class Pipeline:
         yetmezse diğer parçalar."""
         rows = [r for r in self.db.query("SELECT * FROM tracks WHERE audio_path IS NOT NULL ORDER BY id DESC")
                 if Path(r["audio_path"]).exists()]
-        cozy = [r for r in rows if (r["theme"] or "") in self.LIVE_MUSIC_THEMES]
-        others = [r for r in rows if r not in cozy and (r["series"] if "series" in r.keys() else "") != "sleep"]
-        base = cozy + others if len(cozy) < 12 else cozy
+        # canlı yayın: uyku/ambient değil, melodisi ve düzenlemesi zengin parçalar (önce caz, sonra romantik piyano)
+        plain = ("deep_sleep", "sleep_piano", "dreamy_ambient", "ambient", "focus")
+        rows = [r for r in rows if (r["series"] if "series" in r.keys() else "") != "sleep"
+                and not any(w in (r["style_key"] or "") for w in plain)] or rows
+
+        def rank(r) -> tuple:
+            series = r["series"] if "series" in r.keys() else ""
+            return (series != "jazz", (r["theme"] or "") not in self.LIVE_MUSIC_THEMES, -r["id"])
+        base = sorted(rows, key=rank)
         if len(base) < 3:
             raise ValueError("Kütüphanede yeterli parça yok (en az 3 gerekli).")
         rng = random.Random()

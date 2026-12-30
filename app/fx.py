@@ -373,7 +373,7 @@ def _fire_box(mask: np.ndarray, pad: float = 0.06) -> tuple[float, float, float,
 
 
 def flame_box(video: Path) -> tuple[float, float, float, float]:
-    """Gerçek ateş çekiminde alevlerin bulunduğu kutu (oran). Bulunamazsa ortanın alt kısmı."""
+    """Gerçek ateş çekiminde yalnızca alevlerin bulunduğu dar kutu (oran). Bulunamazsa ortanın alt kısmı."""
     tmp = video.with_name(video.stem + "_probe.png")
     try:
         media.run(["ffmpeg", "-y", "-ss", "1", "-i", str(video), "-frames:v", "1", "-vf", f"scale={PAINT_W}:-2",
@@ -383,9 +383,9 @@ def flame_box(video: Path) -> tuple[float, float, float, float]:
     finally:
         tmp.unlink(missing_ok=True)
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    m = ((r > 0.75) & (g > 0.25) & (b < 0.55) & (r - b > 0.35)).astype(np.float32)
-    box = _fire_box(_blur2d(m, 2), pad=0.05)
-    return box or (0.2, 0.25, 0.6, 0.6)
+    m = ((r > 0.8) & (g > 0.3) & (b < 0.5) & (r - b > 0.4)).astype(np.float32)
+    box = _fire_box(m, pad=0.02)
+    return box or (0.25, 0.3, 0.5, 0.5)
 
 
 def fire_composite(base: Path, fire: Path, image: Path, out: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
@@ -403,18 +403,23 @@ def fire_composite(base: Path, fire: Path, image: Path, out: Path, size: tuple[i
     sx, sy, sw, sh = flame_box(fire)
     # yumuşak kenarlı maske: görseldeki ateş bölgesi + elips, kenarlar bulanık
     m = Image.new("L", (tw, th), 0)
-    ImageDraw.Draw(m).ellipse((tw * 0.06, th * 0.04, tw * 0.94, th * 0.98), fill=235)
+    ImageDraw.Draw(m).ellipse((tw * 0.12, th * 0.08, tw * 0.88, th * 0.98), fill=200)
     crop = Image.fromarray((np.clip(fmask, 0, 1) * 255).astype(np.uint8)).resize((w, h)).crop(
         (tx, ty, tx + tw, ty + th)).filter(ImageFilter.MaxFilter(9))
     m = Image.fromarray(np.maximum(np.asarray(m) * 0.55, np.asarray(crop, dtype=np.float32) * 0.95).astype(np.uint8))
-    m = m.filter(ImageFilter.GaussianBlur(max(tw, th) * 0.06))
+    m = m.filter(ImageFilter.GaussianBlur(max(tw, th) * 0.05))
     mask_png = out.with_name(out.stem + "_mask.png")
     m.save(mask_png)
     L = media.duration(base)
-    chain = (f"[1:v]fps={media.FPS},crop=iw*{sw:.4f}:ih*{sh:.4f}:iw*{sx:.4f}:ih*{sy:.4f},"
-             f"scale={tw}:{th}:flags=bicubic,eq=saturation=1.05,format=rgba[f];"
-             f"[2:v]format=gray,scale={tw}:{th}[m];[f][m]alphamerge[fa];"
-             f"[0:v][fa]overlay={tx}:{ty}:shortest=1,format=yuv420p[out]")
+    # Resmin kendi şöminesi kalır: o bölge biraz karartılır, üstüne gerçek çekimden YALNIZ parlak alevler
+    # "lighten" ile eklenir (taş, odun, şömine içi gibi koyu kısımlar gelmez) -> alevler resmin içinde oynar.
+    chain = (f"[0:v]split[b0][b1];[b1]crop={tw}:{th}:{tx}:{ty},colorchannelmixer=rr=0.62:gg=0.55:bb=0.5[dark];"
+             f"[1:v]fps={media.FPS},crop=iw*{sw:.4f}:ih*{sh:.4f}:iw*{sx:.4f}:ih*{sy:.4f},"
+             f"scale={tw}:{th}:flags=bicubic,colorchannelmixer=rr=1.0:gg=0.82:bb=0.55,"
+             f"curves=all='0/0 0.35/0.05 0.7/0.75 1/1'[fl];"
+             f"[dark]format=gbrp[d2];[fl]format=gbrp[f2];[d2][f2]blend=all_mode=lighten,format=rgba[mix];"
+             f"[2:v]format=gray,scale={tw}:{th}[m];[mix][m]alphamerge[fa];"
+             f"[b0][fa]overlay={tx}:{ty}:shortest=1,format=yuv420p[out]")
     tmp = out.with_name(out.stem + ".part.mp4")
     try:
         media.run(["ffmpeg", "-y", "-i", str(base), "-stream_loop", "-1", "-i", str(fire), "-loop", "1", "-i",

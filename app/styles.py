@@ -456,6 +456,15 @@ def pick_style(recent_keys: list[str], avg_views: dict[str, float], rng: random.
     return rng.choices(candidates, weights=weights, k=1)[0]
 
 
+# Basit tekrar eden döngü değil, gerçek müzisyenlerin çaldığı düzenlenmiş bir parça gibi (uyku serisi hariç)
+RICH_ARRANGEMENT = (
+    "A fully arranged, memorable piece, not a simple loop: a clear singable melody with variations, rich "
+    "harmony (7th and 9th chords, tasteful passing chords and modulations), a countermelody, and sections that "
+    "develop (intro, theme, a fuller middle where instruments such as soft upright bass, brushed drums, warm "
+    "strings or a mellow saxophone gently join, then a calm return). Expressive human performance with "
+    "natural rubato and dynamics, like a professional studio recording by real musicians. ")
+
+
 def build_music_prompt(style: Style, rng: random.Random | None = None, theme=None, purpose: str = "") -> str:
     """purpose: serinin müzik amacı (boşsa profilin varsayılanı)."""
     rng = rng or random.Random()
@@ -465,6 +474,7 @@ def build_music_prompt(style: Style, rng: random.Random | None = None, theme=Non
         + (f"Inspired by {theme.music_hint}. " if theme else "") +
         f"Mood: {rng.choice(style.moods)}. {bpm} BPM, in {rng.choice(KEYS)}. "
         f"{purpose or profiles.current().music_purpose} "
+        + ("" if "sleep" in (purpose or "").lower() else RICH_ARRANGEMENT) +
         "No vocals, no lyrics. Pure instruments only: absolutely no rain, thunder, fire crackle, wind, water, birds "
         "or any ambience / nature sound effects in the music. Clean, warm, professional mix."
     )
