@@ -234,6 +234,18 @@ class YouTube:
         items = res.get("items", [])
         return items[0]["id"] if items else None
 
+    def live_stats(self, video_id: str) -> dict:
+        """Canlı yayının anlık izleyici sayısı, toplam görüntüleme ve beğeni."""
+        res = self.api.videos().list(part="liveStreamingDetails,statistics,snippet", id=video_id).execute()
+        items = res.get("items", [])
+        if not items:
+            return {}
+        it = items[0]
+        return {"title": it["snippet"]["title"],
+                "now": int(it.get("liveStreamingDetails", {}).get("concurrentViewers", 0) or 0),
+                "views": int(it.get("statistics", {}).get("viewCount", 0) or 0),
+                "likes": int(it.get("statistics", {}).get("likeCount", 0) or 0)}
+
     def update_live(self, video_id: str, title: str, description: str, synthetic: bool) -> None:
         """Canlı yayının başlık/açıklamasını ve yapay içerik beyanını güncelle."""
         res = self.api.videos().list(part="snippet,status", id=video_id).execute()

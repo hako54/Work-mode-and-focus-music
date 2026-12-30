@@ -55,7 +55,7 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
-/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni (romantik) sahne
+/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni (romantik) sahne · /canli baslik – başlığı şimdi güncelle
 /oda [n] – yapay zeka ile kar yağan pencereli şömineli oda sahneleri (kar pencerede yağar, ateş titrer)
 /cevir – yüklenmiş videolara 15 dilde başlık/açıklama ekle (yenilere otomatik)
 /somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
@@ -658,6 +658,11 @@ class Bot:
             self.db.set_setting("live_on", "0")
             await update.message.reply_text("⏹ Canlı yayın durduruldu.")
             return
+        if arg in ("baslik", "başlık"):
+            vid = await self._live_update_meta()
+            await update.message.reply_text("📝 Başlık/açıklama güncellendi." if vid else
+                                            "⚠️ Aktif yayın bulunamadı ya da otomatik başlık kapalı (live_auto_meta).")
+            return
         if arg in ("yenile", "degistir", "değiştir", "sonraki"):
             if not self.live.running:
                 await update.message.reply_text("Yayın kapalı; önce /canli baslat")
@@ -715,7 +720,21 @@ class Bot:
                 await update.message.reply_text("📝 Başlık, açıklama, 15 dil çevirisi ve yapay içerik beyanı "
                                                 f"otomatik ayarlandı ({'müzikli: EVET' if self.db.get_setting('live_music') == '1' else 'müziksiz: HAYIR'}).")
             return
-        await update.message.reply_text(f"📡 Canlı yayın: {self.live.status()}"
+        stats = ""
+        if self.live.running:
+            def look() -> str:
+                yt = youtube.YouTube()
+                vid = yt.active_broadcast()
+                if not vid:
+                    return "\nYouTube'da aktif yayın görünmüyor (Studio'yu kontrol edin)."
+                st = yt.live_stats(vid)
+                return (f"\n👀 Şu an izleyen: {st.get('now', 0)} · toplam görüntüleme: {st.get('views', 0)} · "
+                        f"beğeni: {st.get('likes', 0)}\n📝 {st.get('title', '')}\nhttps://youtu.be/{vid}")
+            try:
+                stats = await asyncio.to_thread(look)
+            except Exception as e:  # noqa: BLE001
+                stats = f"\n(İzleyici sayısı alınamadı: {str(e)[:120]})"
+        await update.message.reply_text(f"📡 Canlı yayın: {self.live.status()}{stats}"
                                         + (f"\nSon hata: {self.live.last_error[-200:]}" if self.live.last_error else ""))
 
     def _live_new_scene(self, live_dir: Path) -> tuple[Path, Path | None]:

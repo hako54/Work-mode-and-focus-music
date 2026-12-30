@@ -155,3 +155,11 @@ def test_romantic_live_scene_searches_wine_and_candles_first(tmp_path, monkeypat
     assert "wine by the fireplace" in q and "candle" not in exc and k["need_uhd"] is False
     assert "wine" in k["bonus_words"]
     assert "romantic fireplace" not in calls[1][0]          # ikinci deneme: klasik şömine
+
+
+def test_new_year_titles_first_at_year_end():
+    import datetime as dt
+    t, _ = livestream.live_meta(True, 1, today=dt.date(2026, 12, 30))
+    assert "New Year" in t and "2027" in t
+    t2, _ = livestream.live_meta(True, 1, today=dt.date(2027, 3, 3))
+    assert "New Year" not in t2

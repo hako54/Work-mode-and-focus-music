@@ -136,9 +136,41 @@ TITLES_FIRE = (
 )
 
 
-def live_meta(music: bool, n: int) -> tuple[str, str]:
-    """Canlı yayın başlığı ve açıklaması (her değişimde sıradaki başlık)."""
-    titles = TITLES_MUSIC if music else TITLES_FIRE
+def _season(today=None) -> str | None:
+    import datetime as _dt
+    d = today or _dt.date.today()
+    if (d.month == 12 and d.day >= 26) or (d.month == 1 and d.day <= 1):
+        return "newyear"
+    if d.month == 12:
+        return "christmas"
+    if d.month == 2 and 7 <= d.day <= 15:
+        return "valentine"
+    return None
+
+
+def _seasonal_titles(music: bool, today=None) -> tuple[str, ...]:
+    import datetime as _dt
+    d = today or _dt.date.today()
+    year = d.year + 1 if d.month == 12 else d.year
+    s = _season(d)
+    if s == "newyear":
+        return ((f"New Year's Eve by the Fireplace {year} 🥂🔥 Romantic Piano & Soft Jazz | 24/7 Live",
+                 f"Cozy New Year's Night {year} ✨🔥 Fireplace, Wine & Soft Piano for Two | Live 24/7")
+                if music else
+                (f"New Year's Eve Fireplace {year} 🥂🔥 Crackling Fire Sounds | 24/7 Live",))
+    if s == "christmas":
+        return (("Christmas Night by the Fireplace 🎄🔥 Romantic Piano & Soft Jazz | 24/7 Live",)
+                if music else ("Christmas Fireplace 🎄🔥 Crackling Fire Sounds for Sleep | 24/7 Live",))
+    if s == "valentine":
+        return (("Valentine's Night by the Fireplace 🌹🔥 Romantic Piano for Two | 24/7 Live",)
+                if music else ())
+    return ()
+
+
+def live_meta(music: bool, n: int, today=None) -> tuple[str, str]:
+    """Canlı yayın başlığı ve açıklaması (her değişimde sıradaki başlık; yılbaşı/Noel/Sevgililer Günü'nde
+    o güne özel başlıklar önce)."""
+    titles = _seasonal_titles(music, today) or (TITLES_MUSIC if music else TITLES_FIRE)
     title = titles[n % len(titles)]
     if music:
         desc = ("Settle in by a real crackling fireplace with soft piano and gentle jazz, streaming 24/7. "
