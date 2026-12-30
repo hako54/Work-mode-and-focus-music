@@ -590,11 +590,15 @@ class Pipeline:
                              "couple by the fireplace", "romantic evening fireplace", "fireplace candles night",
                              "champagne fireplace", "valentine fireplace", "romantic dinner fireplace",
                              "fireplace night cozy room", "red wine fireplace", "love fireplace")
+    # karanlık, sade, geniş ateşli şömine (yalnız ateş + çıtırtı yayınları için)
+    EMBER_FIRE_QUERIES = ("modern fireplace", "linear fireplace", "fireplace dark room", "fireplace at night",
+                          "long fireplace", "contemporary fireplace", "fireplace dark", "wide fireplace",
+                          "fireplace in the dark", "luxury fireplace interior", "fireplace night")
     ROMANTIC_WORDS = ("romantic", "wine", "couple", "candle", "champagne", "valentine", "love", "date", "rose")
     FIRE_SEG_SEC = (1800, 2700)   # ateş çekimleri 30-45 dk'da bir yumuşak geçişle değişir
 
     def fire_clips(self, dest: Path, n: int = 3, rng: random.Random | None = None,
-                   skip: set[str] | None = None, romantic: bool = False) -> list[dict]:
+                   skip: set[str] | None = None, romantic: bool = False, ember: bool = False) -> list[dict]:
         """Şöminenin kendisi görünen, ateşi gerçekten yanan doğal çekimler -> dikişsiz döngüler.
 
         Kendi çıtırtı sesi olanlar öne (ses görüntüyle birebir uyumlu). Döner: [{loop, own_audio, pid}]."""
@@ -602,7 +606,10 @@ class Pipeline:
         used = {r["provider_id"] for r in self.db.query("SELECT provider_id FROM stock_used")} | (skip or set())
         dl = CONFIG.work_dir / f"dl_{dest.parent.name}_{dest.name}"   # 4K indirmeler kalıcı diski doldurmasın
         items = []
-        if romantic:   # önce romantik gece sahneleri (mum serbest; 1080p da olur: canlı yayın 1080p)
+        if ember:      # karanlık oda + geniş alev; yayın 1080p olduğu için 4K şart değil
+            items = stock.fetch_uhd_fireplaces(self.EMBER_FIRE_QUERIES, dl, used, n, self.FIRE_REQUIRE,
+                                               self.FIRE_EXCLUDE, need_uhd=False, prefer_dark=True, max_checks=50)
+        if romantic and not items:   # önce romantik gece sahneleri (mum serbest; 1080p da olur: canlı yayın 1080p)
             items = stock.fetch_uhd_fireplaces(self.ROMANTIC_FIRE_QUERIES, dl, used, n, self.FIRE_REQUIRE,
                                                tuple(w for w in self.FIRE_EXCLUDE if w != "candle"),
                                                bonus_words=self.ROMANTIC_WORDS, need_uhd=False)

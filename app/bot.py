@@ -30,6 +30,10 @@ from .series import SERIES, find_series
 from .themes import EN_LABEL, THEMES, find_theme
 
 log = logging.getLogger(__name__)
+
+# loş, sinematik şömine: gölgeler koyulaşır, ateş parlak ve sıcak kalır, kenarlar hafif kararır
+EMBER_GRADE = ("curves=all='0/0 0.18/0.08 0.5/0.42 0.8/0.82 1/1',eq=saturation=1.08:gamma_r=1.03:gamma_b=0.95,"
+               "vignette=PI/5")
 KIND_TR = {"daily": "Günlük", "short": "Short", "compilation": "Derleme", "mix": "Uzun Mix"}
 STATUS_TR = {"pending": "⏳ onay bekliyor", "scheduled": "🗓 zamanlandı", "published": "✅ yayında",
              "rejected": "🗑 reddedildi", "failed": "⚠️ hata", "building": "🔧 hazırlanıyor",
@@ -55,7 +59,7 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
-/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni (romantik) sahne · /canli baslik [kasaba|oda|somine] – başlığı ekrandaki sahneye göre şimdi güncelle
+/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni sahne · /canli somine – yalnız şömine + çıtırtı (loş, sade) · /canli baslik [kasaba|oda|somine] – başlığı ekrandaki sahneye göre şimdi güncelle
 /oda [n] – yapay zeka ile kar yağan pencereli şömineli oda sahneleri (kar pencerede yağar, ateş titrer)
 /cevir – yüklenmiş videolara 15 dilde başlık/açıklama ekle (yenilere otomatik)
 /somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
@@ -658,6 +662,16 @@ class Bot:
             self.db.set_setting("live_on", "0")
             await update.message.reply_text("⏹ Canlı yayın durduruldu.")
             return
+        if arg in ("somine", "şömine", "ates", "ateş"):
+            self.db.set_setting("live_style", "ember")
+            self.db.set_setting("live_music", "0")
+            if not self.live.running:
+                await update.message.reply_text("🔥 Yalnız şömine + çıtırtı modu açıldı; /canli baslat ile başlatın.")
+                return
+            await update.message.reply_text("🔥 Yalnız şömine + gerçek çıtırtı: loş odada geniş ateşli gerçek çekim "
+                                            "aranıyor (müzik yok, yapay zeka yok). Birkaç dakika sonra yayın geçer…")
+            asyncio.create_task(self.job_live_rotate(ctx))
+            return
         if arg in ("baslik", "başlık"):
             kinds = {"kasaba": "street", "koy": "street", "köy": "street", "oda": "room", "somine": "fire",
                      "şömine": "fire"}
@@ -754,30 +768,32 @@ class Bot:
         n = int(self.db.get_setting("live_scene_n") or 0) + 1
         self.db.set_setting("live_scene_n", str(n))
         streets = [p for p in paintings.paintings() if not paintings.is_room(p)]
-        if streets and style != "real" and n % 2 == 0 and livestream._season() in ("christmas", "newyear"):
+        if streets and style not in ("real", "ember") and n % 2 == 0 and livestream._season() in ("christmas", "newyear"):
             street = streets[(n // 2) % len(streets)]   # Noel/yılbaşı: karlı Noel kasabası tablosu (kar + pırıltı)
             self.db.set_setting("live_scene_kind_next", "street")
             video, bed = live_dir / "live_next.mp4", live_dir / "live_audio_next.m4a"
             self._live_transcode(paintings.loop_for(street, (1920, 1080)), video)
             shutil.copyfile(fireplace.ambience_bed(), bed)
             return video, bed
-        if rooms and style != "real":                # oda sahnesi öncelikli: kar pencerede, ateş ve mumlar titrer
+        if rooms and style not in ("real", "ember"):                # oda sahnesi öncelikli: kar pencerede, ateş ve mumlar titrer
             used = {u for u in used if not u.startswith("room:")} if rooms == all_rooms else used
             room = rooms[0]
             self.db.set_setting("live_used_pids", ",".join([*used, f"room:{room.name}"][-40:]))
             self.db.set_setting("live_scene_kind_next", "room")
             return self._live_room_scene(room, live_dir)
-        found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, skip=used, romantic=romantic)
+        ember = style == "ember"
+        found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, skip=used, romantic=romantic,
+                                     ember=ember)
         if not found and used:                       # hepsi kullanıldı: baştan
             self.db.set_setting("live_used_pids", "")
-            found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, romantic=romantic)
+            found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, romantic=romantic, ember=ember)
         if not found:
             raise ValueError("Yeni şömine sahnesi bulunamadı")
         scene = found[0]
         self.db.set_setting("live_used_pids", ",".join([*used, str(scene["pid"])][-40:]))
         self.db.set_setting("live_scene_kind_next", "fire")
         video = live_dir / "live_next.mp4"
-        self._live_transcode(scene["loop"], video)
+        self._live_transcode(scene["loop"], video, grade=EMBER_GRADE if ember else "")
         audio = None
         if not scene["own_audio"]:
             audio = live_dir / "live_audio_next.m4a"
@@ -821,9 +837,9 @@ class Bot:
         return video, bed
 
     @staticmethod
-    def _live_transcode(src: Path, video: Path) -> None:
+    def _live_transcode(src: Path, video: Path, grade: str = "") -> None:
         # canlı yayın için 1080p ~3 Mbps kopya: 4K/12 Mbps kesintisiz yayın günde ~130 GB veri demek
-        media.run(["ffmpeg", "-y", "-i", str(src), "-vf", "scale=-2:1080", "-c:v", "libx264", "-preset",
+        media.run(["ffmpeg", "-y", "-i", str(src), "-vf", "scale=-2:1080" + (f",{grade}" if grade else ""), "-c:v", "libx264", "-preset",
                    "medium", "-b:v", "3000k", "-maxrate", "3500k", "-bufsize", "7000k", "-g", str(media.FPS * 2),
                    "-keyint_min", str(media.FPS * 2), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
                    "-ar", "44100", str(video)])

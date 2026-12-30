@@ -187,3 +187,27 @@ def test_real_flames_are_placed_inside_the_painted_fireplace(tmp_path):
     out = fx.fire_composite(base, fire, room, tmp_path / "comp.mp4", size=(640, 360))
     from app import media
     assert out.exists() and abs(media.duration(out) - media.duration(base)) < 0.2
+
+
+def test_ember_scene_prefers_dark_rooms_with_wide_fire(tmp_path):
+    import subprocess
+    from app import stock
+    dark = tmp_path / "dark.mp4"
+    bright = tmp_path / "bright.mp4"
+    flames = "drawbox=x=10:y=50:w=140:h=20:color=0xff7a20:t=fill"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x0c0806:s=160x90:d=1", "-vf",
+                    flames, "-pix_fmt", "yuv420p", str(dark)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xd8d0c8:s=160x90:d=1", "-vf",
+                    "drawbox=x=70:y=50:w=20:h=20:color=0xff7a20:t=fill", "-pix_fmt", "yuv420p", str(bright)],
+                   check=True)
+    assert stock.ember_score(dark) > 0.8 > stock.ember_score(bright)
+
+
+def test_live_fire_only_mode_command_uses_ember_search(tmp_path, monkeypatch):
+    import app.pipeline as pl
+    from app.db import Database
+    calls = []
+    monkeypatch.setattr(pl.stock, "fetch_uhd_fireplaces", lambda q, *a, **k: calls.append((q, k)) or [])
+    monkeypatch.setattr(pl.stock, "fetch_scene_clips", lambda *a, **k: [])
+    pl.Pipeline(Database(tmp_path / "x.db")).fire_clips(tmp_path / "d", n=1, ember=True)
+    assert "linear fireplace" in calls[0][0] and calls[0][1]["prefer_dark"] is True

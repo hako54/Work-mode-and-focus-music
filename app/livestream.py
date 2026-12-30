@@ -130,6 +130,8 @@ TITLES_MUSIC = (
     "Fireside Piano Evenings 🔥 Calm Romantic Music & Crackling Fire | 24/7 Live",
 )
 TITLES_FIRE = (
+    "Dark Cozy Fireplace 🔥 Soft Crackling Fire Sounds for Deep Sleep & Calm | 24/7 Live",
+    "Warm Fireplace Glow 🔥 Gentle Crackling Fire for Stress Relief & Quiet Nights | 24/7 Live",
     "Cozy Fireplace 🔥 24/7 Crackling Fire Sounds for Sleep & Relaxation",
     "Crackling Fireplace Live 🔥 Real Fire Sounds, No Music | 24/7",
     "Warm Fireplace Ambience 🔥 Relaxing Fire Crackle for Deep Sleep | 24/7 Live",

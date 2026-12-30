@@ -336,6 +336,24 @@ def fetch_scene_clips(queries: tuple[str, ...], dest: Path, used: set[str], rng:
 CINEMA_MIN = 0.35
 
 
+def ember_score(path: Path) -> float:
+    """Karanlık, sade, geniş ateşli şömine (0-1): oda loş, alev yatayda geniş yer kaplıyor."""
+    import numpy as np
+    total = media.duration(path)
+    p = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{total * 0.5:.2f}", "-i", str(path), "-frames:v", "1",
+                        "-vf", "scale=160:90:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                       capture_output=True)
+    if p.returncode != 0 or len(p.stdout) < 160 * 90 * 3:
+        return 0.0
+    f = np.frombuffer(p.stdout[:160 * 90 * 3], np.uint8).reshape(90, 160, 3).astype(np.float32) / 255
+    hot = (f[..., 0] > 0.6) & (f[..., 0] > f[..., 2] + 0.2)
+    if hot.mean() < 0.01:
+        return 0.0
+    room_lum = float(f.mean(axis=2)[~hot].mean())
+    width = float(hot.any(axis=0).mean())
+    return 0.6 * (1 - min(room_lum / 0.35, 1.0)) + 0.4 * min(width / 0.55, 1.0)
+
+
 def cinema_score(path: Path) -> float:
     """Şömine çekiminin güzelliği (0-1): kamera sabit, oda seçiliyor (kapkara değil), sıcak ışık, dokulu çevre.
     Kamera oynuyorsa 0: döngünün geçişinde görüntü kayar."""
@@ -384,7 +402,7 @@ def _uhd_file(files: list[dict]) -> dict | None:
 def fetch_uhd_fireplaces(queries: tuple[str, ...], dest: Path, used: set[str], n: int,
                          require_words: tuple[str, ...], exclude_words: tuple[str, ...],
                          max_checks: int = 40, bonus_words: tuple[str, ...] = (),
-                         need_uhd: bool = True) -> list[StockItem]:
+                         need_uhd: bool = True, prefer_dark: bool = False) -> list[StockItem]:
     """En güzel n gerçek 4K şömine çekimi. Elemeler küçük kopyada yapılır, 4K yalnızca seçilenlerde iner."""
     if not available():
         return []
@@ -416,6 +434,8 @@ def fetch_uhd_fireplaces(queries: tuple[str, ...], dest: Path, used: set[str], n
             _download(min(small, key=lambda f: f["width"])["link"], probe)
             # alevin aydınlattığı kızıl tuğla da "ateş rengi" sayılır: odanın görünmesini cinema_score denetler
             score = cinema_score(probe) if fireplace_framing(probe, fill_max=0.45) else 0.0
+            if score and prefer_dark:            # loş, sade oda + geniş alev öne
+                score += 0.5 * ember_score(probe)
         except (requests.RequestException, media.MediaError, ValueError) as e:
             log.warning("4K aday incelenemedi (v%s): %s", v["id"], e)
             continue
