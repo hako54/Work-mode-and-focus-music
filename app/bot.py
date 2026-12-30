@@ -744,10 +744,11 @@ class Bot:
         (kar yağan pencereli şömineli oda) varsa sırayla onlar da kullanılır."""
         used = {u for u in self.db.get_setting("live_used_pids").split(",") if u}
         romantic = (self.db.get_setting("live_style") or "romantic") == "romantic"
-        rooms = [r for r in paintings.rooms() if f"room:{r.name}" not in used]
-        n = int(self.db.get_setting("live_scene_n") or 0) + 1
-        self.db.set_setting("live_scene_n", str(n))
-        if rooms and n % 2 == 0:                     # görsel sahne: tablo + kar pencerede + ateş titrer
+        style = self.db.get_setting("live_style") or "romantic"
+        all_rooms = paintings.rooms()
+        rooms = [r for r in all_rooms if f"room:{r.name}" not in used] or all_rooms
+        if rooms and style != "real":                # oda sahnesi öncelikli: kar pencerede, ateş ve mumlar titrer
+            used = {u for u in used if not u.startswith("room:")} if rooms == all_rooms else used
             room = rooms[0]
             loop = paintings.loop_for(room, (1920, 1080))
             self.db.set_setting("live_used_pids", ",".join([*used, f"room:{room.name}"][-40:]))

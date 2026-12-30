@@ -236,10 +236,12 @@ def indoor_masks(image: Path) -> tuple[np.ndarray, np.ndarray]:
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     lum = a.mean(axis=2)
     # dışarısı resmin en serin (mavi/gri, az sarı) ve aydınlık bölümü: eşik resme göre (sıcak renk filtresi olsa da)
+    # gece penceresi koyu lacivert, gündüz karlı pencere açık gri-mavi: ikisi de içerideki sıcak tonlardan
+    # (kırmızı > mavi) ayrılır. Krem/beyaz kumaş (r >= b) dışarı sayılmaz.
     cool = b - r
-    cand = lum > 0.28
-    thr = np.percentile(cool[cand], 60) if cand.any() else 1.0
-    outside = (cand & (cool >= thr) & (np.abs(r - g) < 0.12)).astype(np.float32)
+    cand = lum > 0.06
+    thr = max(0.02, float(np.percentile(cool[cand], 60))) if cand.any() else 1.0
+    outside = (cand & (cool >= thr) & (np.abs(r - g) < 0.15)).astype(np.float32)
     outside = np.clip((_blur2d(outside, 12) - 0.35) * 3.0, 0, 1)      # pencere gibi bütün bölgeler
     fire = ((r > 0.82) & (g > 0.35) & (g < 0.85) & (b < 0.45) & (r - b > 0.4)).astype(np.float32)
     fire = np.clip(_blur2d(fire, 3) * 2.0, 0, 1)
