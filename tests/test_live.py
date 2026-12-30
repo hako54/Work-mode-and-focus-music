@@ -110,6 +110,11 @@ def test_live_meta_rotates_titles_and_disclosure_text():
     t2, _ = livestream.live_meta(True, 2)
     tf, df = livestream.live_meta(False, 1)
     assert t1 != t2 and "AI" in d1 and "no AI" in df and "Fireplace" in tf
+    import datetime as dt
+    ts, ds = livestream.live_meta(True, 1, today=dt.date(2026, 12, 30), scene="street")
+    assert "Village" in ts and "Fireplace" not in ts and "illustrated with AI" in ds
+    tr, dr = livestream.live_meta(False, 1, scene="room")
+    assert "no AI" not in dr and "illustrated with AI" in dr
 
 
 def test_update_live_sets_title_and_synthetic_flag():

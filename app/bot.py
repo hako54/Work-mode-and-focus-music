@@ -55,7 +55,7 @@ HELP_PRODUCTION = {
 /benzer &lt;link|başlık&gt; – beğendiğin videonun benzeri (aynı tema ve sahne türü)
 /devam &lt;link|başlık&gt; – beğendiğin videonun 1-2 saatlik Part II devamı (kredisiz)
 /noel [n] – gerçek karlı Alp/Hallstatt sokaklarıyla 1-2 saatlik Noel videosu (n yeni Noel parçası, varsayılan 3)
-/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni (romantik) sahne · /canli baslik – başlığı şimdi güncelle
+/canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni (romantik) sahne · /canli baslik [kasaba|oda|somine] – başlığı ekrandaki sahneye göre şimdi güncelle
 /oda [n] – yapay zeka ile kar yağan pencereli şömineli oda sahneleri (kar pencerede yağar, ateş titrer)
 /cevir – yüklenmiş videolara 15 dilde başlık/açıklama ekle (yenilere otomatik)
 /somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
@@ -659,6 +659,10 @@ class Bot:
             await update.message.reply_text("⏹ Canlı yayın durduruldu.")
             return
         if arg in ("baslik", "başlık"):
+            kinds = {"kasaba": "street", "koy": "street", "köy": "street", "oda": "room", "somine": "fire",
+                     "şömine": "fire"}
+            if len(ctx.args) > 1 and ctx.args[1].lower() in kinds:   # ekrandaki sahneyi elle bildir
+                self.db.set_setting("live_scene_kind", kinds[ctx.args[1].lower()])
             vid = await self._live_update_meta()
             await update.message.reply_text("📝 Başlık/açıklama güncellendi." if vid else
                                             "⚠️ Aktif yayın bulunamadı ya da otomatik başlık kapalı (live_auto_meta).")
@@ -752,6 +756,7 @@ class Bot:
         streets = [p for p in paintings.paintings() if not paintings.is_room(p)]
         if streets and style != "real" and n % 2 == 0 and livestream._season() in ("christmas", "newyear"):
             street = streets[(n // 2) % len(streets)]   # Noel/yılbaşı: karlı Noel kasabası tablosu (kar + pırıltı)
+            self.db.set_setting("live_scene_kind_next", "street")
             video, bed = live_dir / "live_next.mp4", live_dir / "live_audio_next.m4a"
             self._live_transcode(paintings.loop_for(street, (1920, 1080)), video)
             shutil.copyfile(fireplace.ambience_bed(), bed)
@@ -760,6 +765,7 @@ class Bot:
             used = {u for u in used if not u.startswith("room:")} if rooms == all_rooms else used
             room = rooms[0]
             self.db.set_setting("live_used_pids", ",".join([*used, f"room:{room.name}"][-40:]))
+            self.db.set_setting("live_scene_kind_next", "room")
             return self._live_room_scene(room, live_dir)
         found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, skip=used, romantic=romantic)
         if not found and used:                       # hepsi kullanıldı: baştan
@@ -769,6 +775,7 @@ class Bot:
             raise ValueError("Yeni şömine sahnesi bulunamadı")
         scene = found[0]
         self.db.set_setting("live_used_pids", ",".join([*used, str(scene["pid"])][-40:]))
+        self.db.set_setting("live_scene_kind_next", "fire")
         video = live_dir / "live_next.mp4"
         self._live_transcode(scene["loop"], video)
         audio = None
@@ -831,6 +838,7 @@ class Bot:
             self.pipe.live_music_mix(audio or video, mix)
             (live_dir / "live_music_next.m4a").replace(live_dir / "live_music.m4a")
         video.replace(live_dir / "live.mp4")
+        self.db.set_setting("live_scene_kind", self.db.get_setting("live_scene_kind_next") or "fire")
         if audio:
             audio.replace(live_dir / "live_audio.m4a")
         else:
@@ -862,7 +870,9 @@ class Bot:
         music = self.db.get_setting("live_music") == "1"
         n = int(self.db.get_setting("live_meta_n") or 0) + 1
         self.db.set_setting("live_meta_n", str(n))
-        title, desc = livestream.live_meta(music, n)
+        scene = self.db.get_setting("live_scene_kind") or "fire"
+        title, desc = livestream.live_meta(music, n, scene=scene)
+        synthetic = music or scene in ("room", "street")      # yapay zeka görseli de beyan edilir
 
         def work() -> str | None:
             yt = youtube.YouTube()
@@ -875,7 +885,7 @@ class Bot:
                 _t.sleep(30)
             if not vid:
                 return None
-            yt.update_live(vid, title, desc, synthetic=music)
+            yt.update_live(vid, title, desc, synthetic=synthetic)
             try:
                 loc = metadata.localize(title, desc)
                 if loc:

@@ -167,20 +167,56 @@ def _seasonal_titles(music: bool, today=None) -> tuple[str, ...]:
     return ()
 
 
-def live_meta(music: bool, n: int, today=None) -> tuple[str, str]:
-    """Canlı yayın başlığı ve açıklaması (her değişimde sıradaki başlık; yılbaşı/Noel/Sevgililer Günü'nde
-    o güne özel başlıklar önce)."""
-    titles = _seasonal_titles(music, today) or (TITLES_MUSIC if music else TITLES_FIRE)
+def _village_titles(music: bool, today=None) -> tuple[str, ...]:
+    import datetime as _dt
+    d = today or _dt.date.today()
+    year = d.year + 1 if d.month == 12 else d.year
+    s = _season(d)
+    if s == "newyear":
+        return ((f"New Year's Eve in a Snowy Christmas Village {year} ❄️✨ Romantic Piano & Soft Jazz | 24/7 Live",
+                 f"Snowy Village on New Year's Night {year} 🌙❄️ Soft Piano & Jazz | Live 24/7")
+                if music else (f"Snowy Christmas Village on New Year's Eve {year} ❄️ Gentle Snowfall | 24/7 Live",))
+    if s == "christmas":
+        return (("Snowy Christmas Village at Night 🎄❄️ Soft Piano & Jazz | 24/7 Live",)
+                if music else ("Snowy Christmas Village at Night 🎄❄️ Gentle Snowfall Ambience | 24/7 Live",))
+    return (("Snowy Winter Village at Night ❄️ Soft Piano & Jazz for Relaxing | 24/7 Live",)
+            if music else ("Snowy Winter Village ❄️ Gentle Snowfall Ambience | 24/7 Live",))
+
+
+def live_meta(music: bool, n: int, today=None, scene: str = "fire") -> tuple[str, str]:
+    """Canlı yayın başlığı ve açıklaması, ekrandaki sahneye göre (fire: gerçek şömine çekimi, room: şömineli oda
+    görseli, street: karlı Noel kasabası tablosu). Yılbaşı/Noel/Sevgililer Günü'nde o güne özel başlıklar önce."""
+    if scene == "street":
+        titles = _village_titles(music, today)
+    else:
+        titles = _seasonal_titles(music, today) or (TITLES_MUSIC if music else TITLES_FIRE)
     title = titles[n % len(titles)]
-    if music:
-        desc = ("Settle in by a real crackling fireplace with soft piano and gentle jazz, streaming 24/7. "
+    painted = scene in ("room", "street")
+    if scene == "street":
+        desc = ("A painted snowy Christmas village at night with gentle snowfall and twinkling lights, streaming "
+                "24/7" + (" with soft piano and gentle jazz" if music else "") + ". Perfect for sleep, study, "
+                "reading or a cozy winter evening.\n\n❄️ Falling snow and glowing windows\n"
+                + ("🎹 Calm, warm music without lyrics\n" if music else "")
+                + "🔁 The scene changes every few hours")
+    elif music:
+        desc = (("Settle in by a cozy fireplace room with real flames" if painted else
+                 "Settle in by a real crackling fireplace")
+                + " with soft piano and gentle jazz, streaming 24/7. "
                 "Perfect for sleep, study, work, reading or a quiet evening at home.\n\n"
-                "🔥 Real fireplace footage and natural fire sounds\n🎹 Calm, warm music without lyrics\n"
-                "🔁 The scene and music change every few hours\n\n"
-                "Music is composed with AI tools and curated for this channel.")
+                "🔥 Real fire footage and natural fire sounds\n🎹 Calm, warm music without lyrics\n"
+                "🔁 The scene and music change every few hours")
     else:
         desc = ("A real fireplace with natural crackling fire sounds, streaming 24/7 with no music. "
                 "Perfect for sleep, relaxation, study and cozy evenings.\n\n"
-                "🔥 Real fireplace footage and real fire sounds — no AI, no music\n"
-                "🔁 The fireplace changes every few hours")
-    return title, desc + "\n\n#fireplace #cozy #relaxingmusic #sleep #livestream"
+                + ("🔥 Real fire footage and real fire sounds\n" if painted else
+                   "🔥 Real fireplace footage and real fire sounds — no AI, no music\n")
+                + "🔁 The scene changes every few hours")
+    notes = []
+    if painted:
+        notes.append("The room and village scenes are illustrated with AI tools.")
+    if music:
+        notes.append("Music is composed with AI tools and curated for this channel.")
+    if notes:
+        desc += "\n\n" + " ".join(notes)
+    tags = "#christmasvillage #snow" if scene == "street" else "#fireplace #cozy"
+    return title, desc + f"\n\n{tags} #relaxingmusic #sleep #livestream"
