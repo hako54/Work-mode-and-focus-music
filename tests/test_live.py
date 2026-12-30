@@ -163,3 +163,22 @@ def test_new_year_titles_first_at_year_end():
     assert "New Year" in t and "2027" in t
     t2, _ = livestream.live_meta(True, 1, today=dt.date(2027, 3, 3))
     assert "New Year" not in t2
+
+
+def test_real_flames_are_placed_inside_the_painted_fireplace(tmp_path):
+    import subprocess
+    room = tmp_path / "room_x.png"
+    a = np.zeros((540, 960, 3), np.float32)
+    a[...] = (0.30, 0.20, 0.14)
+    a[300:420, 600:760] = (1.0, 0.6, 0.2)          # resimdeki şömine ateşi
+    a[440:450, 100:106] = (1.0, 0.6, 0.2)          # küçük mum: seçilmemeli
+    Image.fromarray((a * 255).astype(np.uint8)).save(room)
+    x, y, w, h = fx._fire_box(fx.indoor_masks(room)[1])
+    assert 0.58 < x < 0.64 and 0.45 < y < 0.58 and 0.15 < w < 0.22
+    fire = tmp_path / "fire.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xff8020:s=320x180:d=2", "-pix_fmt",
+                    "yuv420p", str(fire)], check=True)
+    base = fx.painting_loop(room, tmp_path / "base.mp4", (640, 360), length=2.0, indoor=True)
+    out = fx.fire_composite(base, fire, room, tmp_path / "comp.mp4", size=(640, 360))
+    from app import media
+    assert out.exists() and abs(media.duration(out) - media.duration(base)) < 0.2

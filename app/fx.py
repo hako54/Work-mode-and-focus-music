@@ -328,3 +328,101 @@ def ai_scene_prompt(scene_text: str, people: bool = True) -> str:
     who = ("a loving couple seen softly from behind or in gentle silhouette, " if people else "")
     return (f"{scene_text}, {who}cinematic film still, warm golden light, soft depth of field, cozy and romantic "
             "atmosphere, highly detailed, photorealistic, 35mm film, no text")
+
+
+def _components(m: np.ndarray) -> list[tuple[float, int, int, int, int]]:
+    """Küçük ikili maskede bağlı bölgeler: (ağırlık, x0, y0, x1, y1)."""
+    H, W = m.shape  # noqa: N806
+    seen = np.zeros_like(m, dtype=bool)
+    out = []
+    for y in range(H):
+        for x in range(W):
+            if m[y, x] and not seen[y, x]:
+                stack, seen[y, x] = [(y, x)], True
+                n, x0, y0, x1, y1 = 0, x, y, x, y
+                while stack:
+                    cy, cx = stack.pop()
+                    n += 1
+                    x0, x1, y0, y1 = min(x0, cx), max(x1, cx), min(y0, cy), max(y1, cy)
+                    for ny, nx in ((cy + 1, cx), (cy - 1, cx), (cy, cx + 1), (cy, cx - 1)):
+                        if 0 <= ny < H and 0 <= nx < W and m[ny, nx] and not seen[ny, nx]:
+                            seen[ny, nx] = True
+                            stack.append((ny, nx))
+                out.append((n, x0, y0, x1, y1))
+    return out
+
+
+def _fire_box(mask: np.ndarray, pad: float = 0.06) -> tuple[float, float, float, float] | None:
+    """Ateş maskesindeki en büyük bağlı bölgenin (şömine ateşi; mumlar küçük kalır) kutusu: oran (x, y, w, h)."""
+    if mask.max() < 0.2:
+        return None
+    H, W = mask.shape  # noqa: N806
+    k = 4
+    small = mask[: H // k * k, : W // k * k].reshape(H // k, k, W // k, k).max(axis=(1, 3)) > 0.3
+    comps = _components(small)
+    if not comps:
+        return None
+    n, x0, y0, x1, y1 = max(comps)
+    if n < 6:
+        return None
+    x0, y0, x1, y1 = x0 * k, y0 * k, (x1 + 1) * k, (y1 + 1) * k
+    bw, bh = x1 - x0, y1 - y0
+    x0, x1 = max(x0 - bw * pad, 0), min(x1 + bw * pad, W)
+    y0, y1 = max(y0 - bh * pad * 3, 0), min(y1 + bh * pad, H)          # alevler yukarı uzar
+    return x0 / W, y0 / H, (x1 - x0) / W, (y1 - y0) / H
+
+
+def flame_box(video: Path) -> tuple[float, float, float, float]:
+    """Gerçek ateş çekiminde alevlerin bulunduğu kutu (oran). Bulunamazsa ortanın alt kısmı."""
+    tmp = video.with_name(video.stem + "_probe.png")
+    try:
+        media.run(["ffmpeg", "-y", "-ss", "1", "-i", str(video), "-frames:v", "1", "-vf", f"scale={PAINT_W}:-2",
+                   str(tmp)])
+        from PIL import Image
+        a = np.asarray(Image.open(tmp).convert("RGB").resize((PAINT_W, PAINT_H)), dtype=np.float32) / 255.0
+    finally:
+        tmp.unlink(missing_ok=True)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    m = ((r > 0.75) & (g > 0.25) & (b < 0.55) & (r - b > 0.35)).astype(np.float32)
+    box = _fire_box(_blur2d(m, 2), pad=0.05)
+    return box or (0.2, 0.25, 0.6, 0.6)
+
+
+def fire_composite(base: Path, fire: Path, image: Path, out: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
+    """Oda görselinin şöminesine gerçek alev çekimini yerleştir: ateş gerçekten yanar (yumuşak kenarlı).
+
+    base: oda döngüsü (kar + pırıltı), fire: gerçek ateş çekimi (döngü). Çıktı base ile aynı uzunlukta."""
+    from PIL import Image, ImageDraw, ImageFilter
+    _, fmask = indoor_masks(image)
+    box = _fire_box(fmask)
+    if box is None:
+        raise media.MediaError("Görselde şömine ateşi bulunamadı")
+    w, h = size
+    tx, ty, tw, th = (int(box[0] * w), int(box[1] * h), max(int(box[2] * w) // 2 * 2, 16),
+                      max(int(box[3] * h) // 2 * 2, 16))
+    sx, sy, sw, sh = flame_box(fire)
+    # yumuşak kenarlı maske: görseldeki ateş bölgesi + elips, kenarlar bulanık
+    m = Image.new("L", (tw, th), 0)
+    ImageDraw.Draw(m).ellipse((tw * 0.06, th * 0.04, tw * 0.94, th * 0.98), fill=235)
+    crop = Image.fromarray((np.clip(fmask, 0, 1) * 255).astype(np.uint8)).resize((w, h)).crop(
+        (tx, ty, tx + tw, ty + th)).filter(ImageFilter.MaxFilter(9))
+    m = Image.fromarray(np.maximum(np.asarray(m) * 0.55, np.asarray(crop, dtype=np.float32) * 0.95).astype(np.uint8))
+    m = m.filter(ImageFilter.GaussianBlur(max(tw, th) * 0.06))
+    mask_png = out.with_name(out.stem + "_mask.png")
+    m.save(mask_png)
+    L = media.duration(base)
+    chain = (f"[1:v]fps={media.FPS},crop=iw*{sw:.4f}:ih*{sh:.4f}:iw*{sx:.4f}:ih*{sy:.4f},"
+             f"scale={tw}:{th}:flags=bicubic,eq=saturation=1.05,format=rgba[f];"
+             f"[2:v]format=gray,scale={tw}:{th}[m];[f][m]alphamerge[fa];"
+             f"[0:v][fa]overlay={tx}:{ty}:shortest=1,format=yuv420p[out]")
+    tmp = out.with_name(out.stem + ".part.mp4")
+    try:
+        media.run(["ffmpeg", "-y", "-i", str(base), "-stream_loop", "-1", "-i", str(fire), "-loop", "1", "-i",
+                   str(mask_png), "-filter_complex", chain, "-map", "[out]", "-an", "-t", f"{L:.3f}",
+                   "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "3500k", "-bufsize", "7000k",
+                   "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p", str(tmp)])
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+        mask_png.unlink(missing_ok=True)
+    return out

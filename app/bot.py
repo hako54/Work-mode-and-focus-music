@@ -19,7 +19,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import fireplace, firesound, livestream, media, metadata, paintings, profiles, rainsound, stock, youtube
+from . import fireplace, firesound, fx, livestream, media, metadata, paintings, profiles, rainsound, stock, youtube
 from .config import CONFIG
 from .db import Database, parse_iso, utcnow
 from .media import fmt_ts
@@ -747,18 +747,20 @@ class Bot:
         style = self.db.get_setting("live_style") or "romantic"
         all_rooms = paintings.rooms()
         rooms = [r for r in all_rooms if f"room:{r.name}" not in used] or all_rooms
+        n = int(self.db.get_setting("live_scene_n") or 0) + 1
+        self.db.set_setting("live_scene_n", str(n))
+        streets = [p for p in paintings.paintings() if not paintings.is_room(p)]
+        if streets and style != "real" and n % 2 == 0 and livestream._season() in ("christmas", "newyear"):
+            street = streets[(n // 2) % len(streets)]   # Noel/yılbaşı: karlı Noel kasabası tablosu (kar + pırıltı)
+            video, bed = live_dir / "live_next.mp4", live_dir / "live_audio_next.m4a"
+            self._live_transcode(paintings.loop_for(street, (1920, 1080)), video)
+            shutil.copyfile(fireplace.ambience_bed(), bed)
+            return video, bed
         if rooms and style != "real":                # oda sahnesi öncelikli: kar pencerede, ateş ve mumlar titrer
             used = {u for u in used if not u.startswith("room:")} if rooms == all_rooms else used
             room = rooms[0]
-            loop = paintings.loop_for(room, (1920, 1080))
             self.db.set_setting("live_used_pids", ",".join([*used, f"room:{room.name}"][-40:]))
-            video = live_dir / "live_next.mp4"
-            bed = live_dir / "live_audio_next.m4a"
-            shutil.copyfile(fireplace.ambience_bed(), bed)
-            media.run(["ffmpeg", "-y", "-i", str(loop), "-c:v", "libx264", "-preset", "medium", "-b:v", "3000k",
-                       "-maxrate", "3500k", "-bufsize", "7000k", "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p",
-                       "-an", str(video)])
-            return video, bed
+            return self._live_room_scene(room, live_dir)
         found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1, skip=used, romantic=romantic)
         if not found and used:                       # hepsi kullanıldı: baştan
             self.db.set_setting("live_used_pids", "")
@@ -774,6 +776,42 @@ class Bot:
             audio = live_dir / "live_audio_next.m4a"
             shutil.copyfile(fireplace.ambience_bed(), audio)
         return video, audio
+
+    def _live_room_scene(self, room: Path, live_dir: Path) -> tuple[Path, Path | None]:
+        """Oda görseli + şömineye yerleştirilmiş gerçek alev çekimi (ateş gerçekten yanar) + o çekimin kendi
+        çıtırtısı. Kar pencerede yağar, mumlar pırıldar; döngü alev çekimiyle aynı uzunlukta (dikişsiz)."""
+        flame, flame_audio = live_dir / "live_flame.mp4", live_dir / "live_flame_audio.m4a"
+        try:
+            found = self.pipe.fire_clips(fireplace.cache_dir() / "live_dl", n=1)
+            if found:
+                media.run(["ffmpeg", "-y", "-i", str(found[0]["loop"]), "-vf", "scale=-2:1080", "-c:v", "libx264",
+                           "-preset", "fast", "-crf", "18", "-an", str(flame)])
+                if found[0]["own_audio"]:
+                    media.run(["ffmpeg", "-y", "-i", str(found[0]["loop"]), "-vn", "-c:a", "aac", "-b:a", "160k",
+                               str(flame_audio)])
+                else:
+                    shutil.copyfile(fireplace.ambience_bed(), flame_audio)
+                Path(found[0]["loop"]).unlink(missing_ok=True)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Alev çekimi yenilenemedi, eskisi kullanılacak: %s", e)
+        video = live_dir / "live_next.mp4"
+        bed = live_dir / "live_audio_next.m4a"
+        if flame.exists():
+            L = media.duration(flame)                   # alev döngüsüyle aynı uzunluk: dikişsiz
+            base = live_dir / "live_room_base.mp4"
+            fx.painting_loop(room, base, (1920, 1080), length=L, indoor=True)
+            try:
+                fx.fire_composite(base, flame, room, video)
+            except media.MediaError as e:              # görselde şömine bulunamadı: animasyonlu hali
+                log.warning("Alev yerleştirilemedi: %s", e)
+                self._live_transcode(base, video)
+            finally:
+                base.unlink(missing_ok=True)
+            shutil.copyfile(flame_audio if flame_audio.exists() else fireplace.ambience_bed(), bed)
+        else:
+            self._live_transcode(paintings.loop_for(room, (1920, 1080)), video)
+            shutil.copyfile(fireplace.ambience_bed(), bed)
+        return video, bed
 
     @staticmethod
     def _live_transcode(src: Path, video: Path) -> None:
