@@ -191,6 +191,8 @@ songs or copyrighted works. Do not add hashtags; they are appended separately.""
         "live_rotate_hours": "3",     # canlı yayında kaç saatte bir yeni şömine sahnesi + yeni müzik sırası (0: kapalı)
         "live_auto_meta": "1",
         "live_style": "romantic",     # canlı yayın sahnesi: romantic (önce oda görselleri, sonra romantik çekimler) | real (yalnız gerçek çekim) | ember (loş oda, geniş ateş, gerçek çekim)        # canlı yayın başlık/açıklama/yapay içerik beyanı otomatik
+        "ember_every_days": "3",      # kaç günde bir 6 saatlik loş şömine videosu (yalnız ateş + çıtırtı); 0: kapalı
+        "ember_minutes": "360",
         "localize": "1",              # yüklenen videolara 15 dilde başlık/açıklama (izleyici kendi dilinde görür)
         "fire_long_min_min": "120",   # /somine: 2-3 saatlik yakın plan şömine videosu
         "fire_long_max_min": "180",

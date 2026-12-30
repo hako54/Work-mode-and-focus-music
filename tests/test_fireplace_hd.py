@@ -102,3 +102,15 @@ def test_own_crackle_audio_stays_in_sync(pipe, monkeypatch, tmp_path):
     assert pipe.chosen_fireplace()["own_audio"]
     vid = pipe.create_fireplace_long(minutes=1)
     assert media.duration(Path(pipe.db.video(vid)["video_path"])) >= 55
+
+
+def test_dark_ember_fireplace_video_no_music(pipe, monkeypatch, tmp_path):
+    def clips(queries, dest, used, rng, n=3, **k):
+        dest.mkdir(parents=True, exist_ok=True)
+        return [stock.StockItem("v1", "video", _fireplace(dest / "v1.mp4"), 1.0)]
+    monkeypatch.setattr(stock, "fetch_scene_clips", clips)
+    vid = pipe.create_fireplace_long(minutes=1, ember=True)
+    v = pipe.db.video(vid)
+    assert v["status"] == "pending" and bool(v["ai_free"])            # gerçek ateş + gerçek ses: yapay içerik yok
+    assert any(v["title"].startswith(t[0][:12]) for t in pipe.EMBER_TEXTS) and len(v["title"]) <= 100
+    assert media.duration(Path(v["video_path"])) >= 55

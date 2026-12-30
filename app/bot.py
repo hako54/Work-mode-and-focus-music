@@ -21,7 +21,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from . import fireplace, firesound, fx, livestream, media, metadata, paintings, profiles, rainsound, stock, youtube
 from .config import CONFIG
-from .db import Database, parse_iso, utcnow
+from .db import Database, iso, parse_iso, utcnow
 from .media import fmt_ts
 from .pipeline import LONG_KINDS, Pipeline
 from .profiles import SETTING_HELP, default_settings
@@ -62,7 +62,7 @@ HELP_PRODUCTION = {
 /canli baslat | durdur | durum – 7/24 şömine canlı yayını · /canli muzik | sade – müzikli / yalnız çıtırtı · /canli yenile – hemen yeni sahne · /canli somine – yalnız şömine + çıtırtı (loş, sade) · /canli baslik [kasaba|oda|somine] – başlığı ekrandaki sahneye göre şimdi güncelle
 /oda [n] – yapay zeka ile kar yağan pencereli şömineli oda sahneleri (kar pencerede yağar, ateş titrer)
 /cevir – yüklenmiş videolara 15 dilde başlık/açıklama ekle (yenilere otomatik)
-/somine [muzik] [dk] – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
+/somine [muzik|karanlik] [dk] (karanlik: 6 saate kadar loş, yalnız ateş) – 2-3 saatlik şömine videosu (gerçek şömine + çıtırtı) · /somine ornek
 /noel sokak | oda – 1) süslü evler, karlı sokaklar  2) şömineli süslü oda, dışarıda kar
 /noel ornek [oda|sokak] – iki seçeneğin örnek videoları
 /tablo uret [n] – yapay zeka ile yeni Noel kasabası tabloları · /tablo &lt;resim linki&gt; – tablo ekle (kar yağar, ışıklar pırıldar) · /tablo liste · /tablo sil &lt;ad&gt;
@@ -239,6 +239,7 @@ class Bot:
         jq.run_repeating(self.job_stats, interval=6 * 3600, first=120, name="stats")
         jq.run_repeating(self.job_reminders, interval=1800, first=300, name="reminders")
         jq.run_daily(self.job_weekly, time(10, 0, tzinfo=self.tz), days=(1,), name="weekly")
+        jq.run_daily(self.job_ember, time(13, 10, tzinfo=self.tz), name="ember")
         hours = float(self.db.get_setting("live_rotate_hours") or 3)
         if hours > 0:
             jq.run_repeating(self.job_live_rotate, interval=hours * 3600, first=hours * 3600, name="live_rotate")
@@ -608,8 +609,10 @@ class Bot:
             await update.message.reply_text("🔄 Seçili şömine kaldırıldı; bot her videoda en uygununu kendisi seçer.")
             return
         music = any(a in ("muzik", "müzik", "music", "muzikli", "müzikli") for a in args)
+        ember = any(a in ("karanlik", "karanlık", "sade", "los", "loş", "uyku") for a in args)
         nums = [int(a) for a in args if a.isdigit()]
-        minutes = max(30, min(240, nums[0])) if nums else None
+        minutes = max(30, min(360 if ember else 240, nums[0])) if nums else (
+            self.db.get_int("ember_minutes") if ember else None)
         await update.message.reply_text(
             "🔥 Şömine videosu hazırlanıyor: şöminenin kendisi görünen doğal gerçek çekimler, gerçek çıtırtı sesi"
             + (", altında yumuşak müzik" if music else ", müziksiz") + ". 20-60 dk sürebilir.")
@@ -617,7 +620,7 @@ class Bot:
         async def run() -> None:
             try:
                 vid = await self.run_heavy("şömine videosu", lambda progress: self.pipe.create_fireplace_long(
-                    progress, with_music=music, minutes=minutes))
+                    progress, with_music=music, minutes=minutes, ember=ember))
                 await self.send_card(vid)
             except Exception as e:  # noqa: BLE001
                 log.exception("Şömine videosu hatası")
@@ -863,6 +866,24 @@ class Bot:
         final_audio = (live_dir / "live_music.m4a" if self.db.get_setting("live_music") == "1"
                        else (live_dir / "live_audio.m4a" if audio else None))
         return live_dir / "live.mp4", final_audio
+
+    async def job_ember(self, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        """Birkaç günde bir 6 saatlik loş şömine videosu (yalnız gerçek ateş + çıtırtı, müzik yok)."""
+        every = int(self.db.get_setting("ember_every_days") or 0)
+        if every <= 0 or self.paused():
+            return
+        last = parse_iso(self.db.get_setting("ember_last") or "")
+        if last and utcnow() - last < timedelta(days=every) - timedelta(hours=2):
+            return
+        self.db.set_setting("ember_last", iso(utcnow()))
+        try:
+            minutes = self.db.get_int("ember_minutes") or 360
+            vid = await self.run_heavy("6 saatlik şömine", lambda progress: self.pipe.create_fireplace_long(
+                progress, minutes=minutes, ember=True))
+            await self.send_card(vid)
+        except Exception as e:  # noqa: BLE001
+            log.exception("Loş şömine videosu hatası")
+            await self.notify(f"⚠️ 6 saatlik şömine videosu üretilemedi:\n<code>{html.escape(str(e)[:600])}</code>")
 
     async def job_live_rotate(self, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """Birkaç saatte bir: yeni şömine sahnesi + yeni müzik sırası, başlık/beyan güncellenir."""

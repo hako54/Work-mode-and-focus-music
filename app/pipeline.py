@@ -688,6 +688,18 @@ class Pipeline:
         return dst
 
     # (başlık, kapak yazısı, açıklamanın ilk cümlesi): her videoda sıradaki; son kullanılan tekrar gelmez
+    # loş, sinematik şömine (gölgeler koyu, ateş parlak, kenarlar hafif karanlık)
+    EMBER_GRADE = ("curves=all='0/0 0.18/0.08 0.5/0.42 0.8/0.82 1/1',eq=saturation=1.08:gamma_r=1.03:gamma_b=0.95,"
+                   "vignette=PI/5")
+    EMBER_TEXTS = (
+        ("Dark Cozy Fireplace 🔥 {length} of Gentle Crackling Fire Sounds for Deep Sleep & Stress Relief",
+         "DEEP SLEEP FIRE", "A dark, quiet room and one long, warm fire. No music, just the soft crackle of burning "
+                            "wood."),
+        ("Warm Fireplace Glow 🌙 {length} | Soft Crackling Fire for Sleep, Calm & Quiet Nights",
+         "WARM GLOW", "Lights off, a slow fire glowing in the dark and nothing else to follow."),
+        ("Calm Fireplace in the Dark 🔥 {length} | Real Fire Sounds for Relaxing, Reading & Sleep",
+         "CALM FIRE", "A real fire burning slowly in a dim room, for long evenings and deep, restful sleep."),
+    )
     FIRE_TEXTS = (
         ("Real Crackling Fireplace{q} 🔥 {length} | No Music, Just Fire Sounds", "REAL FIRE",
          "No music and no talking, just logs burning down slowly in a real hearth."),
@@ -740,7 +752,7 @@ class Pipeline:
         media.mux_big(loop, mix, path)
 
     def create_fireplace_long(self, progress: Progress = _noop, with_music: bool = False,
-                              minutes: int | None = None) -> int:
+                              minutes: int | None = None, ember: bool = False) -> int:
         """2-3 saatlik yakın plan şömine videosu: gerçek ateş çekimleri (iyileştirilmiş) + gerçek çıtırtı sesi;
         with_music: altına yumuşak müzik (Noel/kış/şömine havasında kütüphane parçaları)."""
         rng = random.Random()
@@ -758,8 +770,9 @@ class Pipeline:
         try:
             scene = self.chosen_fireplace()
             if scene is None:
-                progress("🔥 Gerçek şömine çekimi seçiliyor (şöminenin kendisi görünen, ateşi yanan, doğal renkli)")
-                found = self.fire_clips(d, n=3, rng=rng)
+                progress("🔥 Gerçek şömine çekimi seçiliyor" + (" (loş oda, geniş ateş)" if ember else
+                         " (şöminenin kendisi görünen, ateşi yanan, doğal renkli)"))
+                found = self.fire_clips(d, n=3, rng=rng, ember=ember)
                 if not found:   # Pexels'te uygun çekim yoksa kendi şömine videoların
                     own_bg = [b for b in fireplace.backgrounds() if b.kind == "video"]
                     found = [dict(zip(("loop", "own_audio"), fireplace.fire_av_loop(b.path)), pid=b.name)
@@ -773,8 +786,14 @@ class Pipeline:
                 shutil.copyfile(scene["loop"], loop)
             else:
                 shutil.move(scene["loop"], loop)
+            if ember:                     # 6 saate kadar: 1080p, sinematik koyu ayar, düşük bit hızı (karanlık sahne)
+                graded = d / "loop_ember.mp4"
+                media.run(["ffmpeg", "-y", "-i", str(loop), "-vf", "scale=-2:1080," + self.EMBER_GRADE,
+                           "-c:v", "libx264", "-preset", "slow", "-crf", "22", "-maxrate", "1800k", "-bufsize",
+                           "3600k", "-g", str(media.FPS * 2), "-pix_fmt", "yuv420p", "-c:a", "copy", str(graded)])
+                graded.replace(loop)
             uhd = fireplace.is_uhd(loop)
-            if uhd:                       # geçici diske sığan süre
+            if uhd or ember:              # geçici diske sığan süre
                 rate_big = loop.stat().st_size / media.duration(loop) + self.AUDIO_BYTES_PER_SEC
                 target = min(rng.randint(min(lo, hi), hi), int(self.work_free_bytes() / rate_big * 0.9))
                 if target < min(lo, 45 * 60):
@@ -814,7 +833,7 @@ class Pipeline:
                            str(mix)])
             total = media.duration(mix)
             progress("🎬 Tek sahne, baştan sona aynı şömine (sabit kamera) birleştiriliyor")
-            out = (media.mux_big(loop, mix, self._work_file(video_id)) if uhd
+            out = (media.mux_big(loop, mix, self._work_file(video_id)) if uhd or ember
                    else media.mux(loop, mix, d / "video.mp4"))   # ses ve görüntü aynı periyotla döner: senkron kalır
             loops = [loop]
             fireplace.still_frame(fireplace.Background("video", loops[0]), d / "image.png")
@@ -822,7 +841,14 @@ class Pipeline:
             q4 = " 4K" if uhd else ""
             headline, subline, intro = "COZY FIREPLACE", length.upper() + (" · 4K" if uhd else ""), ""
             kind = "real" if own_audio else fireplace.bed_kind()
-            if not with_music and kind == "real":
+            if ember and not with_music:
+                recent = self.recent_titles(30)
+                best = min(self.EMBER_TEXTS, key=lambda t: sum(r.startswith(t[0].split("{length}")[0][:18])
+                                                               for r in recent))
+                title, headline, intro = (metadata.shorten(best[0].format(length=length), 100), best[1],
+                                          best[2] + "\n\n")
+                subline = f"{length.upper()} · NO MUSIC"
+            elif not with_music and kind == "real":
                 title, headline, intro = self._fire_text(length, q4)
                 subline = f"{length.upper()}{' · 4K' if uhd else ''} · NO MUSIC"
             elif with_music:
